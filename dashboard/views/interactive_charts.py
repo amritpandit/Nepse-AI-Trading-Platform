@@ -353,9 +353,10 @@ def _request_analysis(symbol: str, history: int, as_of: date) -> dict[str, Any]:
 
     normalized = symbol.strip().upper()
     latest_date: date | None = None
+    latest_params: dict[str, str | int] = {"symbol": normalized, "limit": 1}
     latest_response = requests.get(
         f"{API_BASE}/market/prices",
-        params={"symbol": normalized, "limit": 1},
+        params=latest_params,
         timeout=20,
     )
     if latest_response.ok:
