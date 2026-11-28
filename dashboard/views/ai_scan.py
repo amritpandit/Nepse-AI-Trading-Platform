@@ -6,7 +6,7 @@ import requests
 import streamlit as st
 
 from common import API_BASE, auth_headers
-from dashboard.forward_performance import (
+from forward_performance import (
     build_forward_performance_rows,
     build_signal_ledger_rows,
 )
