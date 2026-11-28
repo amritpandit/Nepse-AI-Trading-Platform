@@ -6,6 +6,10 @@ import requests
 import streamlit as st
 
 from common import API_BASE, auth_headers
+from dashboard.forward_performance import (
+    build_forward_performance_rows,
+    build_signal_ledger_rows,
+)
 
 
 def render_ai_signal_centre() -> None:
@@ -147,35 +151,18 @@ def render_ai_signal_centre() -> None:
             if isinstance(performance_payload, dict)
             else {}
         )
-        performance_rows = []
-        if isinstance(horizon_payload, dict):
-            for horizon in (1, 5, 10, 20):
-                result = horizon_payload.get(str(horizon), {})
-                result = result if isinstance(result, dict) else {}
-                buy_result = result.get("buy", {})
-                sell_result = result.get("sell", {})
-                buy_result = buy_result if isinstance(buy_result, dict) else {}
-                sell_result = sell_result if isinstance(sell_result, dict) else {}
-                performance_rows.append(
-                    {
-                        "Horizon (sessions)": horizon,
-                        "BUY samples": buy_result.get("samples", 0),
-                        "BUY avg. gross return (%)": buy_result.get("average_gross_return_pct"),
-                        "BUY positive rate (%)": buy_result.get("positive_return_rate_pct"),
-                        "BUY gap-review samples": buy_result.get("review_required_samples", 0),
-                        "SELL samples": sell_result.get("samples", 0),
-                        "SELL avg. subsequent hold return (%)": sell_result.get(
-                            "average_subsequent_holding_return_pct"
-                        ),
-                        "SELL favorable exit rate (%)": sell_result.get("favorable_exit_rate_pct"),
-                        "SELL gap-review samples": sell_result.get("review_required_samples", 0),
-                    }
-                )
+        performance_rows = build_forward_performance_rows(horizon_payload)
         if performance_rows:
             st.dataframe(
                 pd.DataFrame(performance_rows),
                 use_container_width=True,
                 hide_index=True,
+            )
+            st.caption(
+                "Completed samples contain numeric forward returns. Pending outcomes are "
+                "waiting for future trading sessions; unavailable outcomes lack usable bars; "
+                "price-gap reviews are quarantined from the return averages. These states are "
+                "not zero returns."
             )
         if isinstance(performance_payload, dict):
             st.caption(
@@ -193,53 +180,7 @@ def render_ai_signal_centre() -> None:
         history_response.raise_for_status()
         history_payload = history_response.json()
         history_rows = history_payload.get("signals", []) if isinstance(history_payload, dict) else []
-        ledger_display = []
-        for item in history_rows if isinstance(history_rows, list) else []:
-            if not isinstance(item, dict):
-                continue
-            outcomes = item.get("forward_performance", {})
-            outcomes = outcomes.get("outcomes", {}) if isinstance(outcomes, dict) else {}
-            one_session = outcomes.get("1", {}) if isinstance(outcomes, dict) else {}
-            five_session = outcomes.get("5", {}) if isinstance(outcomes, dict) else {}
-            forward_meta = item.get("forward_performance", {})
-            forward_meta = forward_meta if isinstance(forward_meta, dict) else {}
-            gap_events = forward_meta.get("flagged_price_gaps", [])
-            gap_events = gap_events if isinstance(gap_events, list) else []
-            gap_review = ", ".join(
-                f"{gap.get('date')}: {gap.get('change_pct'):+.2f}%"
-                for gap in gap_events
-                if isinstance(gap, dict)
-                and isinstance(gap.get("change_pct"), int | float)
-            )
-            one_value = (
-                one_session.get("gross_return_pct")
-                if item.get("signal") == "BUY_TRIGGER"
-                else one_session.get("holding_return_pct")
-            ) if isinstance(one_session, dict) and one_session.get("status") == "complete" else None
-            five_value = (
-                five_session.get("gross_return_pct")
-                if item.get("signal") == "BUY_TRIGGER"
-                else five_session.get("holding_return_pct")
-            ) if isinstance(five_session, dict) and five_session.get("status") == "complete" else None
-            ledger_display.append(
-                {
-                    "Signal date": item.get("date"),
-                    "Recorded at": item.get("recorded_at"),
-                    "Last updated": item.get("updated_at"),
-                    "Symbol": item.get("symbol"),
-                    "Company": item.get("name"),
-                    "Signal": item.get("signal"),
-                    "BUY score": item.get("buy_score"),
-                    "SELL score": item.get("sell_score"),
-                    "Price at trigger": item.get("price_at_signal"),
-                    "1-session status": one_session.get("status") if isinstance(one_session, dict) else None,
-                    "1-session test (%)": one_value,
-                    "5-session status": five_session.get("status") if isinstance(five_session, dict) else None,
-                    "5-session test (%)": five_value,
-                    "Price-gap review": gap_review,
-                    "Reason": item.get("signal_reason"),
-                }
-            )
+        ledger_display = build_signal_ledger_rows(history_rows)
         if ledger_display:
             ledger_df = pd.DataFrame(ledger_display)
             st.dataframe(

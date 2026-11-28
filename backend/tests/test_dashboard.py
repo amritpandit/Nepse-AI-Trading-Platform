@@ -7,6 +7,10 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from dashboard.forward_performance import (
+    build_forward_performance_rows,
+    build_signal_ledger_rows,
+)
 from dashboard.freshness import summarize_snapshot_freshness
 
 
@@ -511,3 +515,91 @@ class TestSnapshotFreshness:
         assert within_window_count == 0
         assert len(stale) == 2
         assert recent_gaps.empty
+
+
+class TestForwardPerformanceFormatting:
+    """Tests for the 1/5/10/20-session scorecard and signal-ledger formatter."""
+
+    def test_performance_rows_expose_status_counts_separately_from_returns(self) -> None:
+        horizons = {
+            "1": {
+                "buy": {
+                    "samples": 2,
+                    "pending_samples": 1,
+                    "review_required_samples": 0,
+                    "unavailable_samples": 0,
+                    "not_recorded_samples": 0,
+                    "average_gross_return_pct": 1.25,
+                    "positive_return_rate_pct": 50.0,
+                },
+                "sell": {"samples": 0, "pending_samples": 3},
+            },
+            "5": {
+                "buy": {
+                    "samples": 0,
+                    "pending_samples": 2,
+                    "review_required_samples": 1,
+                    "unavailable_samples": 0,
+                    "not_recorded_samples": 0,
+                },
+                "sell": {"samples": 0, "pending_samples": 3},
+            },
+            "10": {
+                "buy": {"samples": 0, "unavailable_samples": 1},
+                "sell": {"samples": 0, "not_recorded_samples": 2},
+            },
+            "20": {"buy": {}, "sell": {}},
+        }
+
+        rows = build_forward_performance_rows(horizons)
+
+        assert [row["Horizon (sessions)"] for row in rows] == [1, 5, 10, 20]
+        assert rows[0]["BUY completed samples"] == 2
+        assert rows[0]["BUY pending"] == 1
+        assert rows[0]["BUY avg. gross return (%)"] == 1.25
+        assert rows[1]["BUY pending"] == 2
+        assert rows[1]["BUY price-gap review"] == 1
+        assert rows[2]["BUY unavailable"] == 1
+        assert rows[2]["SELL not recorded"] == 2
+        assert rows[3]["BUY completed samples"] == 0
+
+    def test_signal_ledger_includes_all_horizons_and_only_completed_returns(self) -> None:
+        history = [
+            {
+                "date": "2026-11-27",
+                "symbol": "BUYTEST",
+                "signal": "BUY_TRIGGER",
+                "forward_performance": {
+                    "outcomes": {
+                        "1": {"status": "complete", "gross_return_pct": 2.5},
+                        "5": {"status": "pending"},
+                        "10": {"status": "review_required"},
+                        "20": {"status": "unavailable", "reason": "missing bar"},
+                    },
+                    "flagged_price_gaps": [{"date": "2026-11-20", "change_pct": -25.5}],
+                },
+            },
+            {
+                "date": "2026-11-27",
+                "symbol": "SELLTEST",
+                "signal": "SELL_TRIGGER",
+                "forward_performance": {
+                    "outcomes": {
+                        "1": {"status": "complete", "holding_return_pct": -3.0}
+                    }
+                },
+            },
+        ]
+
+        rows = build_signal_ledger_rows(history)
+
+        assert len(rows) == 2
+        assert rows[0]["1-session status"] == "complete"
+        assert rows[0]["1-session test (%)"] == 2.5
+        assert rows[0]["5-session status"] == "pending"
+        assert rows[0]["5-session test (%)"] is None
+        assert rows[0]["10-session status"] == "review_required"
+        assert rows[0]["20-session status"] == "unavailable"
+        assert rows[0]["Price-gap review"] == "2026-11-20: -25.50%"
+        assert rows[1]["1-session test (%)"] == -3.0
+        assert rows[1]["5-session status"] == "not_recorded"

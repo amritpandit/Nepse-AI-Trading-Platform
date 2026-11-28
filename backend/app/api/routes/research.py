@@ -536,7 +536,7 @@ def get_saved_stock_signal_performance(
     db: DbSession,
     limit: Annotated[int, Query(ge=1, le=10000)] = 5000,
 ) -> dict:
-    """Aggregate matured forward tests for recorded BUY and SELL trigger snapshots."""
+    """Aggregate matured returns and outstanding status for BUY/SELL forward tests."""
     rows = db.scalars(
         sa.select(Signal)
         .where(
@@ -547,37 +547,48 @@ def get_saved_stock_signal_performance(
         .order_by(Signal.date.desc(), Signal.id.desc())
         .limit(limit)
     ).all()
+    directions = ("BUY_TRIGGER", "SELL_TRIGGER")
+    status_names = ("complete", "pending", "review_required", "unavailable", "not_recorded")
     values: dict[str, dict[int, list[float]]] = {
-        "BUY_TRIGGER": {horizon: [] for horizon in FORWARD_HORIZONS},
-        "SELL_TRIGGER": {horizon: [] for horizon in FORWARD_HORIZONS},
+        direction: {horizon: [] for horizon in FORWARD_HORIZONS}
+        for direction in directions
     }
     success: dict[str, dict[int, int]] = {
-        "BUY_TRIGGER": {horizon: 0 for horizon in FORWARD_HORIZONS},
-        "SELL_TRIGGER": {horizon: 0 for horizon in FORWARD_HORIZONS},
+        direction: {horizon: 0 for horizon in FORWARD_HORIZONS}
+        for direction in directions
     }
-    review_required: dict[str, dict[int, int]] = {
-        "BUY_TRIGGER": {horizon: 0 for horizon in FORWARD_HORIZONS},
-        "SELL_TRIGGER": {horizon: 0 for horizon in FORWARD_HORIZONS},
+    status_counts: dict[str, dict[int, dict[str, int]]] = {
+        direction: {
+            horizon: {status: 0 for status in status_names}
+            for horizon in FORWARD_HORIZONS
+        }
+        for direction in directions
     }
+
     for signal in rows:
         try:
             details = json.loads(signal.rule_params or "{}")
         except (TypeError, ValueError):
-            continue
+            details = {}
         if not isinstance(details, dict):
-            continue
+            details = {}
         performance = details.get("forward_performance")
         performance = performance if isinstance(performance, dict) else {}
         outcomes = performance.get("outcomes")
         outcomes = outcomes if isinstance(outcomes, dict) else {}
+
         for horizon in FORWARD_HORIZONS:
             outcome = outcomes.get(str(horizon))
-            if not isinstance(outcome, dict):
-                continue
-            if outcome.get("status") == "review_required":
-                review_required[signal.signal_type][horizon] += 1
-                continue
-            if outcome.get("status") != "complete":
+            status = (
+                str(outcome.get("status") or "not_recorded")
+                if isinstance(outcome, dict)
+                else "not_recorded"
+            )
+            if status not in status_names:
+                status = "not_recorded"
+            status_counts[signal.signal_type][horizon][status] += 1
+
+            if status != "complete" or not isinstance(outcome, dict):
                 continue
             if signal.signal_type == "BUY_TRIGGER":
                 result = outcome.get("gross_return_pct")
@@ -602,19 +613,27 @@ def get_saved_stock_signal_performance(
                 if sample_count
                 else None
             )
+            counts = status_counts[signal_type][horizon]
+            shared_status = {
+                "completed_outcomes": counts["complete"],
+                "pending_samples": counts["pending"],
+                "review_required_samples": counts["review_required"],
+                "unavailable_samples": counts["unavailable"],
+                "not_recorded_samples": counts["not_recorded"],
+            }
             if signal_type == "BUY_TRIGGER":
                 by_direction[key] = {
                     "samples": sample_count,
                     "average_gross_return_pct": round(average, 4) if average is not None else None,
                     "positive_return_rate_pct": round(success_rate, 2) if success_rate is not None else None,
-                    "review_required_samples": review_required[signal_type][horizon],
+                    **shared_status,
                 }
             else:
                 by_direction[key] = {
                     "samples": sample_count,
                     "average_subsequent_holding_return_pct": round(average, 4) if average is not None else None,
                     "favorable_exit_rate_pct": round(success_rate, 2) if success_rate is not None else None,
-                    "review_required_samples": review_required[signal_type][horizon],
+                    **shared_status,
                 }
         horizons[str(horizon)] = by_direction
 
