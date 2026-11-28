@@ -28,6 +28,7 @@ from app.models.signal import Signal
 from app.models.stock import Stock
 from app.models.user import User
 from app.services.nepal_market_data import NepalMarketDataImporter
+from app.services.stock_lifecycle import get_symbol_lifecycle
 from app.services.stock_sector_research import DISCONTINUITY_THRESHOLD, StockSectorResearchService
 from app.services.universe_score_validation import UniverseScoreValidationService
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -357,6 +358,7 @@ def refresh_and_save_stock_signals(
             "sector_context": item.get("sector_context"),
             "data_freshness": item.get("data_freshness"),
             "data_quality": item.get("data_quality"),
+            "lifecycle": item.get("lifecycle"),
             "signal_reason": item.get("signal_reason"),
             "snapshot": {
                 "close": indicators.get("close"),
@@ -515,6 +517,8 @@ def get_saved_stock_signal_history(
                 "market_context": score_details.get("market_context"),
                 "sector_context": score_details.get("sector_context"),
                 "data_quality": score_details.get("data_quality"),
+                "lifecycle": score_details.get("lifecycle"),
+                "current_lifecycle": get_symbol_lifecycle(stock.symbol, last_price_date=signal.date),
                 "snapshot": snapshot,
                 "price_at_signal": snapshot.get("close"),
                 "data_freshness": score_details.get("data_freshness"),
