@@ -21,6 +21,11 @@ from app.models.benchmark import NEPSEIndex
 from app.models.data_source import DataSource, IngestionLog
 from app.models.price import Price
 from app.models.stock import Stock
+from app.services.stock_lifecycle import (
+    get_symbol_lifecycle,
+    is_symbol_tradable,
+    non_tradable_lifecycle_overrides,
+)
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -106,8 +111,8 @@ class NepalMarketDataImporter:
         return source
 
 
-    def list_tradable_equities(self) -> list[dict[str, str]]:
-        """Return only listed ordinary shares; exclude debentures/promoters/merged."""
+    def list_listed_ordinary_equities(self) -> list[dict[str, str]]:
+        """Return source-catalogued listed ordinary shares before lifecycle review."""
         rows = self._get_csv(REFERENCE_PATH)
         eligible = [
             row
@@ -117,6 +122,14 @@ class NepalMarketDataImporter:
             and row.get("symbol", "").strip()
         ]
         return sorted(eligible, key=lambda row: row["symbol"].strip().upper())
+
+    def list_tradable_equities(self) -> list[dict[str, str]]:
+        """Exclude reviewed suspensions, acquisitions and delistings from new scans."""
+        return [
+            row
+            for row in self.list_listed_ordinary_equities()
+            if is_symbol_tradable(row["symbol"])
+        ]
 
     def sync_equities(
         self,
@@ -143,7 +156,24 @@ class NepalMarketDataImporter:
             raise ValueError("start_date must not be after end_date")
 
         started = datetime.now(UTC)
-        catalogue = self.list_tradable_equities()
+        source_catalogue = self.list_listed_ordinary_equities()
+        source_catalogue_symbols = [
+            row["symbol"].strip().upper()
+            for row in source_catalogue
+            if row.get("symbol", "").strip()
+        ]
+        source_symbol_set = set(source_catalogue_symbols)
+        lifecycle_exclusions = [
+            item
+            for item in non_tradable_lifecycle_overrides()
+            if item["symbol"] in source_symbol_set
+        ]
+        excluded_symbol_set = {item["symbol"] for item in lifecycle_exclusions}
+        catalogue = [
+            row
+            for row in source_catalogue
+            if row["symbol"].strip().upper() not in excluded_symbol_set
+        ]
         catalogue_count = len(catalogue)
         catalogue_symbols = [
             row["symbol"].strip().upper()
@@ -152,13 +182,15 @@ class NepalMarketDataImporter:
         ]
         if symbols:
             requested = {symbol.strip().upper() for symbol in symbols if symbol.strip()}
+            missing = sorted(requested - source_symbol_set)
+            symbols_excluded_by_lifecycle = sorted(requested & excluded_symbol_set)
             catalogue = [
                 row for row in catalogue
                 if row["symbol"].strip().upper() in requested
             ]
-            missing = sorted(requested - {row["symbol"].strip().upper() for row in catalogue})
         else:
             missing = []
+            symbols_excluded_by_lifecycle = sorted(excluded_symbol_set)
             catalogue = catalogue[offset : offset + batch_size]
 
         fetched_rows = inserted = updated = rejected = duplicate_rows = 0
@@ -175,6 +207,15 @@ class NepalMarketDataImporter:
                 if not dry_run
                 else None
             )
+            if not dry_run:
+                # Keep delisted, suspended and acquired rows for history, but
+                # prevent the upstream generic "listed" flag from reactivating them.
+                for lifecycle in lifecycle_exclusions:
+                    inactive_stock = session.scalar(
+                        sa.select(Stock).where(Stock.symbol == lifecycle["symbol"])
+                    )
+                    if inactive_stock is not None:
+                        inactive_stock.is_active = False
             for meta in catalogue:
                 symbol = meta["symbol"].strip().upper()
                 file_symbol = symbol.replace("/", "-")
@@ -213,7 +254,7 @@ class NepalMarketDataImporter:
                     stock.name = meta.get("name") or stock.name
                     stock.sector = meta.get("sector") or stock.sector
                     stock.instrument_type = "ordinary"
-                    stock.is_active = True
+                    stock.is_active = is_symbol_tradable(symbol)
 
                 parsed: dict[date, dict[str, Any]] = {}
                 symbol_rejects: dict[str, int] = {}
@@ -304,6 +345,9 @@ class NepalMarketDataImporter:
                     "automation_run_id": automation_run_id,
                     "catalogue_count": catalogue_count,
                     "catalogue_symbols": catalogue_symbols,
+                    "source_catalogue_count": len(source_catalogue_symbols),
+                    "source_catalogue_symbols": source_catalogue_symbols,
+                    "lifecycle_exclusions": lifecycle_exclusions,
                     "start_date": start.isoformat() if start else None,
                     "end_date": end.isoformat() if end else None,
                     "processed_symbols": successful,
@@ -340,6 +384,9 @@ class NepalMarketDataImporter:
             "catalogue_tradable_equities": catalogue_count,
             "catalogue_symbols_count": len(catalogue_symbols),
             "catalogue_symbols": catalogue_symbols,
+            "source_catalogue_listed_ordinary_count": len(source_catalogue_symbols),
+            "lifecycle_exclusions": lifecycle_exclusions,
+            "symbols_excluded_by_lifecycle": symbols_excluded_by_lifecycle,
             "full_history_backfill_symbols": full_history_backfill_symbols,
             "source_latest_dates": source_latest_dates,
             "batch_offset": offset,
