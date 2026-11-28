@@ -15,33 +15,41 @@ LIFECYCLE_REVIEWED_ON = "2026-11-28"
 
 SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
     "CFL": {
-        "listing_status": "delisted",
-        "trading_status": "delisted",
+        "listing_status": "listed",
+        "trading_status": "suspended",
         "is_tradable": False,
         "liquidity_flag": "not_applicable",
-        "status_reason": "Listed-securities registry classifies Crystal Finance as no longer trading/delisted.",
+        "status_reason": "Crystal Finance is still shown as a listed ordinary share but its NEPSE trading status is suspended. Exclude it from new trade analysis until an exchange resumption notice is confirmed.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE finance-sector registry",
-                "url": "https://punji.app/sectors/finance",
-            }
+                "label": "NEPSE Portfolio Tracker — CFL trading status",
+                "url": "https://nepseportfoliotracker.app/script/cfl-crystal-finance-ltd",
+            },
+            {
+                "label": "Nepal Stock Today — historical NEPSE transaction-suspension list",
+                "url": "https://nepalstocktoday.com/classification-of-listed-conpanies/",
+            },
         ],
     },
     "CMB": {
-        "listing_status": "delisted",
-        "trading_status": "delisted",
+        "listing_status": "listed",
+        "trading_status": "suspended",
         "is_tradable": False,
         "liquidity_flag": "not_applicable",
-        "status_reason": "Listed-securities registry classifies Capital Merchant Banking & Finance as no longer trading/delisted.",
+        "status_reason": "Capital Merchant Banking & Finance remains a listed ordinary share but its NEPSE trading status is suspended. Exclude it from new trade analysis until an exchange resumption notice is confirmed.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE finance-sector registry",
-                "url": "https://punji.app/sectors/finance",
-            }
+                "label": "NEPSE Portfolio Tracker — CMB trading status",
+                "url": "https://nepseportfoliotracker.app/script/cmb-capital-merchant-bank-finance-co-ltd",
+            },
+            {
+                "label": "Nepal Stock Today — historical NEPSE transaction-suspension list",
+                "url": "https://nepalstocktoday.com/classification-of-listed-conpanies/",
+            },
         ],
     },
     "KRBL": {
