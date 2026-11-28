@@ -62,9 +62,13 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE development-bank registry",
-                "url": "https://punji.app/sectors/development-banks",
-            }
+                "label": "NEPSE Portfolio Tracker — KRBL trading status",
+                "url": "https://nepseportfoliotracker.app/script/krbl-karnali-development-bank-limited",
+            },
+            {
+                "label": "Merolagani — NRB-appointed management notice for KRBL",
+                "url": "https://cdn.merolagani.com/AnnouncementDetail.aspx?id=68013&ntf=true",
+            },
         ],
     },
     "WNLB": {
@@ -77,12 +81,12 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Laganilab — WNLB acquisition status",
-                "url": "https://laganilab.com/nepse-company/WNLB/",
+                "label": "Merolagani — SLBBL acquisition and joint-transactions notice",
+                "url": "https://aichart.merolagani.com/AnnouncementDetail.aspx?id=67095",
             },
             {
-                "label": "Onlinekhabar Markets — WNLB trading-suspension notice",
-                "url": "https://www.onlinekhabar.com/markets/ticker/WNLB",
+                "label": "Merolagani — acquisition notice republished 1 Oct 2026",
+                "url": "https://cdn.merolagani.com/AnnouncementDetail.aspx?id=67713&ntf=true",
             },
         ],
     },
@@ -91,17 +95,16 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "trading_status": "low_liquidity",
         "is_tradable": True,
         "liquidity_flag": "very_low",
-        "last_verified_trade_date": "2026-09-30",
         "status_reason": "Nepal Lube Oil remains listed, including a bonus-share listing notice in November 2026, but the available price sources show very sparse trading. Keep it in the universe and suppress signals when the saved price history exceeds the normal freshness window.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "NEPSE Analysis — NLO last recorded trade",
-                "url": "https://nepseanalysis.com/stocks/NLO",
+                "label": "ShareSansar — NLO bonus shares listed on NEPSE, 25 Nov 2026",
+                "url": "https://www.sharesansar.com/index.php/newsdetail/bonus-shares-of-nepal-lube-oil-limited-listed-on-nepse-2026-11-25",
             },
             {
-                "label": "Merolagani — NLO bonus shares listed on NEPSE, 25 Nov 2026",
+                "label": "Merolagani — NLO bonus share listing notice, 25 Nov 2026",
                 "url": "https://eng.merolagani.com/AnnouncementDetail.aspx?id=68565&ntf=true",
             },
         ],
@@ -121,8 +124,8 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
                 "url": "https://www.merolagani.com/CompanyList.aspx",
             },
             {
-                "label": "NPTrade24 — BNL latest recorded market activity",
-                "url": "https://np.nptrade24.com/stock/BNL",
+                "label": "QuantNepal — BNL recent trading sessions and volumes",
+                "url": "https://www.quantnepal.com/nepse/BNL",
             },
         ],
     },
