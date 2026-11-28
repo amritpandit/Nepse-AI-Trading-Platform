@@ -7,11 +7,11 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from dashboard.freshness import summarize_snapshot_freshness
 from dashboard.forward_performance import (
     build_forward_performance_rows,
     build_signal_ledger_rows,
 )
+from dashboard.freshness import summarize_snapshot_freshness
 
 
 class TestSafeConversions:
