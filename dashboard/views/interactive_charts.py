@@ -7,15 +7,7 @@ from typing import Any
 import pandas as pd
 import plotly.graph_objects as go
 import requests
-import streamlit as st
 from plotly.subplots import make_subplots
-
-try:
-    from common import API_BASE, auth_headers, render_hero
-except ModuleNotFoundError:
-    # The Streamlit entry point loads this module with dashboard/ on sys.path;
-    # pytest imports it as dashboard.views.*, where the package-qualified path applies.
-    from dashboard.common import API_BASE, auth_headers, render_hero
 
 
 OVERLAY_COLUMNS: dict[str, tuple[str, str]] = {
@@ -350,6 +342,11 @@ def _build_chart_figure(
 
 def _request_analysis(symbol: str, history: int, as_of: date) -> dict[str, Any]:
     """Read chart history and latest available date from existing API endpoints."""
+    try:
+        from common import API_BASE, auth_headers
+    except ModuleNotFoundError:
+        from dashboard.common import API_BASE, auth_headers
+
     normalized = symbol.strip().upper()
     latest_date: date | None = None
     latest_response = requests.get(
@@ -394,6 +391,13 @@ def _request_analysis(symbol: str, history: int, as_of: date) -> dict[str, Any]:
 
 def page_interactive_chart_studio() -> None:
     """Render an interactive chart workbench driven by the existing read-only API."""
+    import streamlit as st
+
+    try:
+        from common import render_hero
+    except ModuleNotFoundError:
+        from dashboard.common import render_hero
+
     render_hero(
         "Interactive Chart Studio",
         "Explore NEPSE daily price action, technical indicators and SMC event proxies with responsive, zoomable charts.",
