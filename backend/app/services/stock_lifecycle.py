@@ -15,32 +15,40 @@ LIFECYCLE_REVIEWED_ON = "2026-11-28"
 
 SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
     "CFL": {
-        "listing_status": "delisted",
-        "trading_status": "delisted",
+        "listing_status": "listed",
+        "trading_status": "suspended",
         "is_tradable": False,
         "liquidity_flag": "not_applicable",
-        "status_reason": "Listed-securities registry classifies Crystal Finance as no longer trading/delisted.",
+        "status_reason": "Crystal Finance remains recorded as a listed security but its NEPSE trading status is suspended; do not treat a suspended listing as delisted.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE finance-sector registry",
+                "label": "NEPSE Portfolio Tracker — CFL suspended trading status",
+                "url": "https://nepseportfoliotracker.app/script/cfl-crystal-finance-ltd",
+            },
+            {
+                "label": "Punji — NEPSE finance-sector status registry",
                 "url": "https://punji.app/sectors/finance",
             }
         ],
     },
     "CMB": {
-        "listing_status": "delisted",
-        "trading_status": "delisted",
+        "listing_status": "listed",
+        "trading_status": "suspended",
         "is_tradable": False,
         "liquidity_flag": "not_applicable",
-        "status_reason": "Listed-securities registry classifies Capital Merchant Banking & Finance as no longer trading/delisted.",
+        "status_reason": "Capital Merchant Bank & Finance remains recorded as a listed security but its NEPSE trading status is suspended; NRB identifies CMB as a problematic institution under resolution.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE finance-sector registry",
-                "url": "https://punji.app/sectors/finance",
+                "label": "NEPSE Portfolio Tracker — CMB suspended trading status",
+                "url": "https://nepseportfoliotracker.app/script/cmb-capital-merchant-bank-finance-co-ltd",
+            },
+            {
+                "label": "Nepal Rastra Bank — Financial Institutions Supervision Annual Report 2024",
+                "url": "https://www.nrb.org.np/contents/uploads/2025/04/Financial-Institutions-Supervision-Annual-Report-2024-1.pdf",
             }
         ],
     },
