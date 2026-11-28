@@ -348,7 +348,7 @@ def load_live_market(
 ) -> dict | None:
     """Load the latest public NEPSE market snapshot and screened stock rows."""
     try:
-        params = {"sort_by": sort_by, "order": order, "limit": limit}
+        params: dict[str, str | int] = {"sort_by": sort_by, "order": order, "limit": limit}
         if search and search.strip():
             params["search"] = search.strip()
         res = requests.get(f"{API_BASE}/market/live", params=params, timeout=20)
