@@ -961,3 +961,24 @@ def test_reviewed_lifecycle_status_distinguishes_suspension_from_delisting() -> 
         lifecycle = get_symbol_lifecycle(symbol)
         assert lifecycle["listing_status"] == "listed"
         assert lifecycle["is_tradable"] is True
+
+
+
+def test_lifecycle_registry_has_current_source_provenance_for_illiquid_listings() -> None:
+    from app.services.stock_lifecycle import get_symbol_lifecycle
+
+    nlo = get_symbol_lifecycle("NLO", last_price_date="2026-09-30")
+    bnl = get_symbol_lifecycle("BNL", last_price_date="2026-11-23")
+    wnlb = get_symbol_lifecycle("WNLB")
+
+    assert nlo["is_tradable"] is True
+    assert nlo["last_price_date"] == "2026-09-30"
+    assert nlo["last_verified_trade_date"] is None
+    assert any("sharesansar.com" in source["url"] for source in nlo["sources"])
+
+    assert bnl["is_tradable"] is True
+    assert bnl["last_verified_trade_date"] == "2026-11-23"
+    assert any("quantnepal.com" in source["url"] for source in bnl["sources"])
+
+    assert wnlb["successor_symbol"] == "SLBBL"
+    assert any("merolagani.com" in source["url"] for source in wnlb["sources"])
