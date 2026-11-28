@@ -175,3 +175,103 @@ def test_full_history_backfill_only_applies_to_stocks_without_price_rows(
     assert dates_by_symbol["EMPTY"] == ["2024-01-01", "2026-06-02"]
     assert dates_by_symbol["HIST"] == ["2024-01-01", "2026-06-02"]
 
+
+
+
+def test_lifecycle_filter_keeps_listed_illiquid_shares_out_of_exclusion() -> None:
+    catalogue = (
+        "symbol,name,sector,status,instrument_type\n"
+        "CFL,Crystal Finance,Finance,listed,ordinary\n"
+        "CMB,Capital Merchant Banking,Finance,listed,ordinary\n"
+        "KRBL,Karnali Development Bank,Development Bank,listed,ordinary\n"
+        "WNLB,Wean Nepal Laghubitta,Microfinance,listed,ordinary\n"
+        "NLO,Nepal Lube Oil,Manufacturing and Processing,listed,ordinary\n"
+        "BNL,Bottlers Nepal Balaju,Manufacturing and Processing,listed,ordinary\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/data/reference/nepse-symbols.csv"):
+            return httpx.Response(200, text=catalogue, request=request)
+        return httpx.Response(404, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    importer = NepalMarketDataImporter(client=client)
+    try:
+        source_rows = importer.list_listed_ordinary_equities()
+        tradable_rows = importer.list_tradable_equities()
+    finally:
+        importer.close()
+        client.close()
+
+    assert [row["symbol"] for row in source_rows] == [
+        "BNL", "CFL", "CMB", "KRBL", "NLO", "WNLB"
+    ]
+    assert [row["symbol"] for row in tradable_rows] == ["BNL", "NLO"]
+
+
+def test_import_deactivates_known_nontradable_rows_without_deleting_history(
+    db_session: Session,
+) -> None:
+    from app.services.stock_lifecycle import non_tradable_lifecycle_overrides
+
+    catalogue = (
+        "symbol,name,sector,status,instrument_type\n"
+        "CFL,Crystal Finance,Finance,listed,ordinary\n"
+        "CMB,Capital Merchant Banking,Finance,listed,ordinary\n"
+        "KRBL,Karnali Development Bank,Development Bank,listed,ordinary\n"
+        "WNLB,Wean Nepal Laghubitta,Microfinance,listed,ordinary\n"
+    )
+    stocks = [
+        Stock(
+            symbol=symbol,
+            name=symbol,
+            sector="Finance",
+            instrument_type="ordinary",
+            is_active=True,
+        )
+        for symbol in ("CFL", "CMB", "KRBL", "WNLB")
+    ]
+    db_session.add_all(stocks)
+    db_session.flush()
+    db_session.add(
+        Price(
+            stock_id=stocks[0].id,
+            date=date(2011, 7, 3),
+            open=100,
+            high=101,
+            low=99,
+            close=100,
+            volume=10,
+        )
+    )
+    db_session.commit()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/data/reference/nepse-symbols.csv"):
+            return httpx.Response(200, text=catalogue, request=request)
+        return httpx.Response(404, request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    importer = NepalMarketDataImporter(
+        session=db_session,
+        client=client,
+        base_url="https://market-data.test",
+    )
+    try:
+        result = importer.sync_equities(batch_size=10)
+    finally:
+        importer.close()
+        client.close()
+
+    inactive_symbols = sorted(
+        stock.symbol
+        for stock in db_session.scalars(select(Stock)).all()
+        if not stock.is_active
+    )
+    assert inactive_symbols == ["CFL", "CMB", "KRBL", "WNLB"]
+    assert result["source_catalogue_listed_ordinary_count"] == 4
+    assert result["catalogue_symbols_count"] == 0
+    assert result["symbols_excluded_by_lifecycle"] == ["CFL", "CMB", "KRBL", "WNLB"]
+    assert len(result["lifecycle_exclusions"]) == 4
+    assert db_session.scalar(select(Price).where(Price.stock_id == stocks[0].id)) is not None
+    assert len(non_tradable_lifecycle_overrides()) == 4
