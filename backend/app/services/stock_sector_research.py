@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
 from app.models.stock import Stock
+from app.services.stock_lifecycle import get_symbol_lifecycle
 from sqlalchemy.orm import Session
 
 # Price gaps beyond the normal daily band are treated as possible corporate
@@ -1655,6 +1656,7 @@ class StockSectorResearchService:
             "name": stock.name,
             "sector": stock.sector,
             "instrument_type": stock.instrument_type,
+            "lifecycle": get_symbol_lifecycle(stock.symbol, last_price_date=clean[-1].date),
             "as_of": clean[-1].date.isoformat(),
             "signal": trigger,
             "signal_reason": trigger_reason,
