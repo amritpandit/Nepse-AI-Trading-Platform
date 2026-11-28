@@ -940,3 +940,24 @@ def test_individual_stock_analysis_rejects_lifecycle_blocked_symbol(
 
     with pytest.raises(ValueError, match="currently tradable"):
         StockSectorResearchService(db_session).analyze_stock("KRBL", stock_obj=stock)
+
+
+
+def test_reviewed_lifecycle_status_distinguishes_suspension_from_delisting() -> None:
+    from app.services.stock_lifecycle import get_symbol_lifecycle
+
+    for symbol in ("CFL", "CMB", "KRBL"):
+        lifecycle = get_symbol_lifecycle(symbol)
+        assert lifecycle["listing_status"] == "listed"
+        assert lifecycle["trading_status"] == "suspended"
+        assert lifecycle["is_tradable"] is False
+
+    acquired = get_symbol_lifecycle("WNLB")
+    assert acquired["listing_status"] == "acquired"
+    assert acquired["trading_status"] == "ceased_as_separate_security"
+    assert acquired["successor_symbol"] == "SLBBL"
+
+    for symbol in ("NLO", "BNL"):
+        lifecycle = get_symbol_lifecycle(symbol)
+        assert lifecycle["listing_status"] == "listed"
+        assert lifecycle["is_tradable"] is True
