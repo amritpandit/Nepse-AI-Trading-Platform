@@ -37,6 +37,15 @@ def _snapshot_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
         sector = sector if isinstance(sector, dict) else {}
         freshness = item.get("data_freshness")
         freshness = freshness if isinstance(freshness, dict) else {}
+        lifecycle = item.get("current_lifecycle") or item.get("lifecycle")
+        lifecycle = lifecycle if isinstance(lifecycle, dict) else {}
+        lifecycle_sources = lifecycle.get("sources", [])
+        lifecycle_sources = lifecycle_sources if isinstance(lifecycle_sources, list) else []
+        source_links = "; ".join(
+            str(source.get("url"))
+            for source in lifecycle_sources
+            if isinstance(source, dict) and source.get("url")
+        )
         close = _number(indicators.get("close"))
         stop = _number(item.get("reference_stop_level"))
         target = _number(item.get("reference_target_level"))
@@ -160,6 +169,15 @@ def _snapshot_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
                 "Bullish OB retest": bool(smc.get("bullish_order_block_retest")),
                 "Bearish OB retest": bool(smc.get("bearish_order_block_retest")),
                 "Data status": freshness.get("status", "unknown"),
+                "Tradable": bool(lifecycle.get("is_tradable", True)),
+                "Listing status": lifecycle.get("listing_status", "listed"),
+                "Trading status": lifecycle.get("trading_status", "normal"),
+                "Liquidity flag": lifecycle.get("liquidity_flag", "normal"),
+                "Lifecycle note": lifecycle.get("status_reason", ""),
+                "Successor": lifecycle.get("successor_symbol"),
+                "Last verified trade": lifecycle.get("last_verified_trade_date"),
+                "Status verified": lifecycle.get("verified_on"),
+                "Status source": source_links,
                 "As of": item.get("as_of"),
                 "_raw": item,
             }
@@ -292,10 +310,38 @@ def page_advanced_screener() -> None:
         st.warning("The persistent signal ledger has no stock snapshots yet. Run a recorded scan or activate the scheduled pipeline.")
         return
 
-    frame = _snapshot_frame(rows)
-    if frame.empty:
+    all_snapshots = _snapshot_frame(rows)
+    if all_snapshots.empty:
         st.warning("The saved signal ledger contains no usable stock rows.")
         return
+
+    lifecycle_exclusions = all_snapshots.loc[~all_snapshots["Tradable"]].copy()
+    frame = all_snapshots.loc[all_snapshots["Tradable"]].copy()
+    if not lifecycle_exclusions.empty:
+        with st.expander(
+            f"Non-tradable lifecycle exclusions ({len(lifecycle_exclusions):,})",
+            expanded=False,
+        ):
+            st.caption(
+                "These symbols remain in historical price and signal records, but current "
+                "status checks exclude them from new BUY/SELL scans. A successor is shown "
+                "where an acquisition has been identified."
+            )
+            st.dataframe(
+                lifecycle_exclusions[
+                    [
+                        "Symbol", "Company", "Listing status", "Trading status",
+                        "Successor", "Lifecycle note", "Last verified trade",
+                        "Status verified", "Status source",
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+    if frame.empty:
+        st.warning("No currently tradable ordinary shares are available for screening.")
+        return
+
     # Eight binary observations provide a transparent confluence count, not a probability.
     confluence_checks = pd.DataFrame(
         {
@@ -319,46 +365,63 @@ def page_advanced_screener() -> None:
     market = payload.get("market_context")
     market = market if isinstance(market, dict) else {}
     metric_cols = st.columns(5)
-    metric_cols[0].metric("Stocks analyzed", f"{payload.get('stocks_analyzed', len(frame)):,}")
+    metric_cols[0].metric("Tradable stocks analyzed", f"{len(frame):,}")
     metric_cols[1].metric("BUY triggers", int((frame["Signal"] == "BUY_TRIGGER").sum()))
     metric_cols[2].metric("SELL reviews", int((frame["Signal"] == "SELL_TRIGGER").sum()))
     metric_cols[3].metric("NEPSE regime", str(market.get("regime", "unknown")).upper())
     metric_cols[4].metric("Analysis date", str(payload.get("as_of") or "N/A"))
 
-    latest_session, latest_session_count, freshness_exceptions = summarize_snapshot_freshness(frame)
-    latest_session_pct = (
-        latest_session_count / len(frame) * 100 if not frame.empty else 0.0
+    reference_session = market.get("as_of") or payload.get("as_of")
+    (
+        latest_session,
+        latest_session_count,
+        within_window_count,
+        stale_exceptions,
+        recent_gaps,
+    ) = summarize_snapshot_freshness(
+        frame,
+        reference_session=str(reference_session) if reference_session else None,
+        freshness_days=7,
     )
+    latest_session_pct = latest_session_count / len(frame) * 100
+    within_window_pct = within_window_count / len(frame) * 100
     st.markdown("### Market-data freshness")
-    freshness_cols = st.columns(3)
+    freshness_cols = st.columns(4)
     freshness_cols[0].metric(
-        "Latest-session coverage",
+        "Exact latest-session coverage",
         f"{latest_session_pct:.1f}%",
         f"{latest_session_count:,} / {len(frame):,} stocks",
     )
     freshness_cols[1].metric(
-        "Older / missing snapshots",
-        f"{len(freshness_exceptions):,}",
+        "Within 7-day freshness window",
+        f"{within_window_pct:.1f}%",
+        f"{within_window_count:,} / {len(frame):,} stocks",
     )
-    freshness_cols[2].metric("Latest saved session", latest_session or "Unavailable")
-    if not freshness_exceptions.empty:
+    freshness_cols[2].metric("Stale / missing beyond 7 days", f"{len(stale_exceptions):,}")
+    freshness_cols[3].metric("Latest market session", latest_session or "Unavailable")
+
+    if not stale_exceptions.empty:
         with st.expander(
-            f"Review {len(freshness_exceptions):,} stocks without the latest session",
+            f"Review {len(stale_exceptions):,} stale or missing price histories",
             expanded=False,
         ):
             st.caption(
-                "These stocks have older or missing saved snapshots relative to the latest "
-                f"available session ({latest_session or 'unavailable'}). Their historical "
-                "prices remain in the database, but their displayed scores should be treated "
-                "with caution until a current bar is available."
+                "These active, tradable symbols have no usable saved bar inside the seven-day "
+                "window ending on the latest market session. Their scores must not be treated "
+                "as current trade triggers."
             )
-            st.dataframe(
-                freshness_exceptions,
-                use_container_width=True,
-                hide_index=True,
+            st.dataframe(stale_exceptions, use_container_width=True, hide_index=True)
+    if not recent_gaps.empty:
+        with st.expander(
+            f"{len(recent_gaps):,} stocks missed the latest session but remain within 7 days",
+            expanded=False,
+        ):
+            st.caption(
+                "These symbols have an older saved bar, but it is still inside the seven-day "
+                "freshness window. This can reflect thin trading; it is not by itself evidence "
+                "of suspension or delisting."
             )
-    else:
-        st.caption("All analyzed stocks have a snapshot from the latest saved session.")
+            st.dataframe(recent_gaps, use_container_width=True, hide_index=True)
 
     st.markdown("### Sector rotation and internal breadth")
     st.caption(
@@ -621,7 +684,8 @@ def page_advanced_screener() -> None:
     st.markdown("### Ranked candidates")
     st.caption(f"{len(filtered):,} stocks match the selected filters out of {len(frame):,} analyzed.")
     display_columns = [
-        "Symbol", "Company", "Sector", "Signal", "BUY score", "SELL score",
+        "Symbol", "Company", "Sector", "Listing status", "Trading status",
+        "Liquidity flag", "Signal", "BUY score", "SELL score",
         "Score margin", "Close (NPR)", "Stop reference (NPR)", "Target reference (NPR)",
         "Risk distance (%)", "Reward distance (%)", "Reference R/R", "RSI (14)", "ADX (14)", "MACD histogram",
         "Volume ratio", "Avg traded value (20D)", "ATR (14) %", "Return 20D (%)",

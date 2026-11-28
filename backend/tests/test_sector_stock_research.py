@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import httpx
 import numpy as np
+import pytest
 import sqlalchemy as sa
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
@@ -165,6 +166,8 @@ def test_stock_analysis_only_emits_stock_trigger_and_sector_context(db_session: 
     assert result["symbol"] == "TEST"
     assert result["market_context"]["signal_role"] == "benchmark_only_no_buy_or_sell_orders"
     assert result["sector_context"]["sector"] == "Commercial Bank"
+    assert result["lifecycle"]["is_tradable"] is True
+    assert result["lifecycle"]["trading_status"] == "normal"
     assert "breakout event study" in result["historical_event_study"]["method"]
     assert result["data_quality"]["source_prices_corporate_action_adjusted"] is False
 
@@ -855,3 +858,85 @@ def test_scan_stocks_reports_analysis_failures_instead_of_hiding_them(
     ]
     assert [item["symbol"] for item in result["signals"]] == ["GOOD"]
 
+
+
+
+def test_scan_excludes_lifecycle_blocked_symbols_even_when_db_flag_is_active(
+    db_session: Session,
+) -> None:
+    db_session.add_all(
+        [
+            Stock(
+                symbol="CFL",
+                name="Delisted Crystal Finance",
+                sector="Finance",
+                instrument_type="ordinary",
+                is_active=True,
+            ),
+            Stock(
+                symbol="WNLB",
+                name="Acquired Wean Nepal Laghubitta",
+                sector="Microfinance",
+                instrument_type="ordinary",
+                is_active=True,
+            ),
+            Stock(
+                symbol="NLO",
+                name="Listed Nepal Lube Oil",
+                sector="Manufacturing and Processing",
+                instrument_type="ordinary",
+                is_active=True,
+            ),
+            Stock(
+                symbol="BNL",
+                name="Listed Bottlers Nepal Balaju",
+                sector="Manufacturing and Processing",
+                instrument_type="ordinary",
+                is_active=True,
+            ),
+        ]
+    )
+    db_session.flush()
+    service = StockSectorResearchService(db_session)
+    scanned_symbols: list[str] = []
+
+    def fake_analyze(symbol: str, **kwargs: Any) -> dict[str, Any]:
+        del kwargs
+        scanned_symbols.append(symbol)
+        return {
+            "symbol": symbol,
+            "as_of": "2026-11-27",
+            "signal": "HOLD",
+            "confidence_score": 50,
+            "lifecycle": {"is_tradable": True},
+        }
+
+    with (
+        patch("app.services.stock_sector_research._market_regime", return_value={}),
+        patch.object(service, "_load_histories", return_value={}),
+        patch.object(service, "_sector_summary", return_value={}),
+        patch.object(service, "analyze_stock", side_effect=fake_analyze),
+    ):
+        result = service.scan_stocks(limit=20)
+
+    assert scanned_symbols == ["BNL", "NLO"]
+    assert result["eligible_stocks"] == 2
+    assert result["stocks_analyzed"] == 2
+    assert [item["symbol"] for item in result["signals"]] == ["BNL", "NLO"]
+
+
+def test_individual_stock_analysis_rejects_lifecycle_blocked_symbol(
+    db_session: Session,
+) -> None:
+    stock = Stock(
+        symbol="KRBL",
+        name="Suspended Karnali Development Bank",
+        sector="Development Bank",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    db_session.add(stock)
+    db_session.commit()
+
+    with pytest.raises(ValueError, match="currently tradable"):
+        StockSectorResearchService(db_session).analyze_stock("KRBL", stock_obj=stock)
