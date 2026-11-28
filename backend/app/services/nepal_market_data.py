@@ -22,7 +22,6 @@ from app.models.data_source import DataSource, IngestionLog
 from app.models.price import Price
 from app.models.stock import Stock
 from app.services.stock_lifecycle import (
-    get_symbol_lifecycle,
     is_symbol_tradable,
     non_tradable_lifecycle_overrides,
 )
@@ -163,11 +162,9 @@ class NepalMarketDataImporter:
             if row.get("symbol", "").strip()
         ]
         source_symbol_set = set(source_catalogue_symbols)
-        lifecycle_exclusions = [
-            item
-            for item in non_tradable_lifecycle_overrides()
-            if item["symbol"] in source_symbol_set
-        ]
+        # Apply known exclusions even if a future upstream catalogue drops the
+        # symbol entirely; the database row and its historical prices remain.
+        lifecycle_exclusions = non_tradable_lifecycle_overrides()
         excluded_symbol_set = {item["symbol"] for item in lifecycle_exclusions}
         catalogue = [
             row
