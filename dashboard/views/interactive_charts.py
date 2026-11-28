@@ -6,6 +6,7 @@ from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
 import requests
 from plotly.subplots import make_subplots
 
@@ -325,9 +326,12 @@ def _build_chart_figure(
             fig.update_yaxes(range=[0, 100], row=current_row, col=1)
         current_row += 1
 
+    # The dashboard registers its NEPSE theme in common.py. Keep the chart
+    # helper independently testable and resilient to alternate entry points.
+    chart_template = "plotly_dark+nepse" if "nepse" in pio.templates else "plotly_dark"
     fig.update_layout(
         height=620 + 190 * len(available_panels),
-        template="plotly_dark+nepse",
+        template=chart_template,
         hovermode="x unified",
         dragmode="pan",
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
