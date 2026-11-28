@@ -15,33 +15,41 @@ LIFECYCLE_REVIEWED_ON = "2026-11-28"
 
 SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
     "CFL": {
-        "listing_status": "delisted",
-        "trading_status": "delisted",
+        "listing_status": "listed",
+        "trading_status": "suspended",
         "is_tradable": False,
         "liquidity_flag": "not_applicable",
-        "status_reason": "Listed-securities registry classifies Crystal Finance as no longer trading/delisted.",
+        "status_reason": "Crystal Finance is still shown as a listed ordinary share but its NEPSE trading status is suspended. Exclude it from new trade analysis until an exchange resumption notice is confirmed.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE finance-sector registry",
-                "url": "https://punji.app/sectors/finance",
-            }
+                "label": "NEPSE Portfolio Tracker — CFL trading status",
+                "url": "https://nepseportfoliotracker.app/script/cfl-crystal-finance-ltd",
+            },
+            {
+                "label": "Nepal Stock Today — historical NEPSE transaction-suspension list",
+                "url": "https://nepalstocktoday.com/classification-of-listed-conpanies/",
+            },
         ],
     },
     "CMB": {
-        "listing_status": "delisted",
-        "trading_status": "delisted",
+        "listing_status": "listed",
+        "trading_status": "suspended",
         "is_tradable": False,
         "liquidity_flag": "not_applicable",
-        "status_reason": "Listed-securities registry classifies Capital Merchant Banking & Finance as no longer trading/delisted.",
+        "status_reason": "Capital Merchant Banking & Finance remains a listed ordinary share but its NEPSE trading status is suspended. Exclude it from new trade analysis until an exchange resumption notice is confirmed.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE finance-sector registry",
-                "url": "https://punji.app/sectors/finance",
-            }
+                "label": "NEPSE Portfolio Tracker — CMB trading status",
+                "url": "https://nepseportfoliotracker.app/script/cmb-capital-merchant-bank-finance-co-ltd",
+            },
+            {
+                "label": "Nepal Stock Today — historical NEPSE transaction-suspension list",
+                "url": "https://nepalstocktoday.com/classification-of-listed-conpanies/",
+            },
         ],
     },
     "KRBL": {
@@ -54,9 +62,13 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Punji — NEPSE development-bank registry",
-                "url": "https://punji.app/sectors/development-banks",
-            }
+                "label": "NEPSE Portfolio Tracker — KRBL trading status",
+                "url": "https://nepseportfoliotracker.app/script/krbl-karnali-development-bank-limited",
+            },
+            {
+                "label": "Merolagani — NRB-appointed management notice for KRBL",
+                "url": "https://cdn.merolagani.com/AnnouncementDetail.aspx?id=68013&ntf=true",
+            },
         ],
     },
     "WNLB": {
@@ -69,12 +81,12 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "Laganilab — WNLB acquisition status",
-                "url": "https://laganilab.com/nepse-company/WNLB/",
+                "label": "Merolagani — SLBBL acquisition and joint-transactions notice",
+                "url": "https://aichart.merolagani.com/AnnouncementDetail.aspx?id=67095",
             },
             {
-                "label": "Onlinekhabar Markets — WNLB trading-suspension notice",
-                "url": "https://www.onlinekhabar.com/markets/ticker/WNLB",
+                "label": "Merolagani — acquisition notice republished 1 Oct 2026",
+                "url": "https://cdn.merolagani.com/AnnouncementDetail.aspx?id=67713&ntf=true",
             },
         ],
     },
@@ -83,7 +95,6 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "trading_status": "low_liquidity",
         "is_tradable": True,
         "liquidity_flag": "very_low",
-        "last_verified_trade_date": "2026-09-30",
         "status_reason": "Nepal Lube Oil remains listed, including a bonus-share listing notice in November 2026, but the available price sources show very sparse trading. Keep it in the universe and suppress signals when the saved price history exceeds the normal freshness window.",
         "successor_symbol": None,
         "verified_on": LIFECYCLE_REVIEWED_ON,
