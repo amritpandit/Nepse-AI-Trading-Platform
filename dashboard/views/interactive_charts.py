@@ -366,7 +366,7 @@ def _request_analysis(symbol: str, history: int, as_of: date) -> dict[str, Any]:
                 latest_date = date.fromisoformat(str(latest_value)[:10])
 
     effective_as_of = min(as_of, latest_date) if latest_date else as_of
-    params: dict[str, Any] = {"limit": int(history)}
+    params: dict[str, str | int] = {"limit": int(history)}
     if latest_date is not None or as_of < date.today():
         params["as_of"] = effective_as_of.isoformat()
 
