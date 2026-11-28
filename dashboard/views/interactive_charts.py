@@ -10,7 +10,12 @@ import requests
 import streamlit as st
 from plotly.subplots import make_subplots
 
-from common import API_BASE, auth_headers, render_hero
+try:
+    from common import API_BASE, auth_headers, render_hero
+except ModuleNotFoundError:
+    # The Streamlit entry point loads this module with dashboard/ on sys.path;
+    # pytest imports it as dashboard.views.*, where the package-qualified path applies.
+    from dashboard.common import API_BASE, auth_headers, render_hero
 
 
 OVERLAY_COLUMNS: dict[str, tuple[str, str]] = {
