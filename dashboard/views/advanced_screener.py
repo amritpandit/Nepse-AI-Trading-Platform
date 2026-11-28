@@ -11,7 +11,7 @@ import requests
 import streamlit as st
 
 from common import API_BASE, auth_headers
-from dashboard.freshness import summarize_snapshot_freshness
+from freshness import summarize_snapshot_freshness
 
 
 def _number(value: Any) -> float | None:
