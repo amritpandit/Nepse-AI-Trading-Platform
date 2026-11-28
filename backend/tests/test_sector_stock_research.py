@@ -940,3 +940,37 @@ def test_individual_stock_analysis_rejects_lifecycle_blocked_symbol(
 
     with pytest.raises(ValueError, match="currently tradable"):
         StockSectorResearchService(db_session).analyze_stock("KRBL", stock_obj=stock)
+
+
+
+def test_lifecycle_registry_distinguishes_suspension_acquisition_and_illiquidity() -> None:
+    from app.services.stock_lifecycle import get_symbol_lifecycle
+
+    cfl = get_symbol_lifecycle("CFL")
+    cmb = get_symbol_lifecycle("CMB")
+    krbl = get_symbol_lifecycle("KRBL")
+    wnlb = get_symbol_lifecycle("WNLB")
+    nlo = get_symbol_lifecycle("NLO")
+    bnl = get_symbol_lifecycle("BNL")
+
+    for suspended in (cfl, cmb, krbl):
+        assert suspended["listing_status"] == "listed"
+        assert suspended["trading_status"] == "suspended"
+        assert suspended["is_tradable"] is False
+        assert suspended["sources"]
+
+    assert wnlb["listing_status"] == "acquired"
+    assert wnlb["trading_status"] == "ceased_as_separate_security"
+    assert wnlb["successor_symbol"] == "SLBBL"
+    assert wnlb["is_tradable"] is False
+
+    assert nlo["listing_status"] == "listed"
+    assert nlo["trading_status"] == "low_liquidity"
+    assert nlo["liquidity_flag"] == "very_low"
+    assert nlo["is_tradable"] is True
+
+    assert bnl["listing_status"] == "listed"
+    assert bnl["trading_status"] == "thinly_traded"
+    assert bnl["liquidity_flag"] == "low"
+    assert bnl["last_verified_trade_date"] == "2026-11-23"
+    assert bnl["is_tradable"] is True
