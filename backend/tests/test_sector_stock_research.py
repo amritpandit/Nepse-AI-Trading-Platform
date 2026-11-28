@@ -961,3 +961,65 @@ def test_reviewed_lifecycle_status_distinguishes_suspension_from_delisting() -> 
         lifecycle = get_symbol_lifecycle(symbol)
         assert lifecycle["listing_status"] == "listed"
         assert lifecycle["is_tradable"] is True
+
+
+def test_signal_performance_reports_pending_unavailable_and_unrecorded_outcomes(
+    db_session: Session,
+) -> None:
+    stock = Stock(
+        symbol="STATUSLEDGER",
+        name="Forward Status Ledger Test",
+        sector="Commercial Bank",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    db_session.add(stock)
+    db_session.flush()
+    buy_outcomes = {
+        "1": {"status": "complete", "gross_return_pct": 2.5, "successful": True},
+        "5": {"status": "pending", "required_future_sessions": 5, "available_future_sessions": 3},
+        "10": {"status": "review_required", "flagged_price_gaps": [{"change_pct": -35.0}]},
+        "20": {"status": "unavailable", "reason": "Missing valid OHLC prices"},
+    }
+    db_session.add_all(
+        [
+            Signal(
+                stock_id=stock.id,
+                date=date(2026, 11, 27),
+                signal_type="BUY_TRIGGER",
+                value=0.60,
+                provider="research_score",
+                model_source="sector-stock-score-v1",
+                rule_params=json.dumps(
+                    {"forward_performance": {"outcomes": buy_outcomes}}
+                ),
+            ),
+            Signal(
+                stock_id=stock.id,
+                date=date(2026, 11, 27),
+                signal_type="SELL_TRIGGER",
+                value=-0.60,
+                provider="research_score",
+                model_source="sector-stock-score-v1",
+                rule_params=json.dumps({"snapshot": {"close": 100.0}}),
+            ),
+        ]
+    )
+    db_session.commit()
+
+    summary = research_routes.get_saved_stock_signal_performance(
+        db=db_session,
+        limit=100,
+    )
+    buy_one = summary["horizons"]["1"]["buy"]
+    buy_five = summary["horizons"]["5"]["buy"]
+    buy_ten = summary["horizons"]["10"]["buy"]
+    buy_twenty = summary["horizons"]["20"]["buy"]
+    sell_twenty = summary["horizons"]["20"]["sell"]
+
+    assert buy_one["samples"] == 1
+    assert buy_one["completed_outcomes"] == 1
+    assert buy_five["pending_samples"] == 1
+    assert buy_ten["review_required_samples"] == 1
+    assert buy_twenty["unavailable_samples"] == 1
+    assert sell_twenty["not_recorded_samples"] == 1
