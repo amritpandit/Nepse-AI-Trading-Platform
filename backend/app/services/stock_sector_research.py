@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
 from app.models.stock import Stock
+from app.services.stock_lifecycle import is_symbol_tradable
 from app.services.stock_lifecycle import get_symbol_lifecycle
 from sqlalchemy.orm import Session
 
@@ -1382,6 +1383,7 @@ class StockSectorResearchService:
                 Stock.sector.is_not(None),
             )
         ).all()
+        stocks = [stock for stock in stocks if is_symbol_tradable(stock.symbol)]
         # Keep enough observations for 3- to 10-month relative-strength features.
         histories = history_map if history_map is not None else self._load_histories(list(stocks), 260)
         grouped: dict[str, list[float]] = {}
@@ -1465,8 +1467,12 @@ class StockSectorResearchService:
         )
         if stock is None:
             raise ValueError(f"Stock {symbol} not found")
-        if stock.instrument_type != "ordinary" or not stock.is_active:
-            raise ValueError("Only active listed ordinary shares are eligible for stock triggers")
+        if (
+            stock.instrument_type != "ordinary"
+            or not stock.is_active
+            or not is_symbol_tradable(stock.symbol)
+        ):
+            raise ValueError("Only currently tradable ordinary shares are eligible for stock triggers")
 
         stock_history = history if history is not None else self._load_stock_history(stock)
         clean, discontinuity = _clean_after_latest_discontinuity(stock_history)
@@ -1716,6 +1722,10 @@ class StockSectorResearchService:
             )
             .order_by(Stock.symbol)
         ).all()
+        # The provider's generic listed flag can lag delistings, suspensions and
+        # acquisitions. Enforce reviewed lifecycle exclusions even before the
+        # next importer batch has updated stocks.is_active.
+        stocks = [stock for stock in stocks if is_symbol_tradable(stock.symbol)]
         market = _market_regime(self.session)
         # A bulk scan needs 200-session trend/momentum plus a 220-bar chart;
         # reuse the same bounded batch for sector and individual-stock calculations.
