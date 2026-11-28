@@ -96,7 +96,6 @@ def _add_smc_markers(fig: go.Figure, bars: pd.DataFrame) -> None:
     if "smc_structure_event" in bars:
         events = bars[bars["smc_structure_event"].notna()]
         if not events.empty:
-            bullish = events["smc_structure_event"].astype(str).str.contains("BULLISH")
             fig.add_trace(
                 go.Scatter(
                     x=events["date"],
