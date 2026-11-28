@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import httpx
 import numpy as np
+import pytest
 import sqlalchemy as sa
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
@@ -165,6 +166,8 @@ def test_stock_analysis_only_emits_stock_trigger_and_sector_context(db_session: 
     assert result["symbol"] == "TEST"
     assert result["market_context"]["signal_role"] == "benchmark_only_no_buy_or_sell_orders"
     assert result["sector_context"]["sector"] == "Commercial Bank"
+    assert result["lifecycle"]["is_tradable"] is True
+    assert result["lifecycle"]["trading_status"] == "normal"
     assert "breakout event study" in result["historical_event_study"]["method"]
     assert result["data_quality"]["source_prices_corporate_action_adjusted"] is False
 
