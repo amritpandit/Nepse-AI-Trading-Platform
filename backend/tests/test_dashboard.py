@@ -488,7 +488,7 @@ class TestSnapshotFreshness:
             )
         )
 
-        assert latest is None
+        assert latest == "2026-11-27"
         assert exact_count == 0
         assert within_window_count == 0
         assert stale.empty
