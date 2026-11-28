@@ -100,11 +100,11 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
         "verified_on": LIFECYCLE_REVIEWED_ON,
         "sources": [
             {
-                "label": "NEPSE Analysis — NLO last recorded trade",
-                "url": "https://nepseanalysis.com/stocks/NLO",
+                "label": "ShareSansar — NLO bonus shares listed on NEPSE, 25 Nov 2026",
+                "url": "https://www.sharesansar.com/index.php/newsdetail/bonus-shares-of-nepal-lube-oil-limited-listed-on-nepse-2026-11-25",
             },
             {
-                "label": "Merolagani — NLO bonus shares listed on NEPSE, 25 Nov 2026",
+                "label": "Merolagani — NLO bonus share listing notice, 25 Nov 2026",
                 "url": "https://eng.merolagani.com/AnnouncementDetail.aspx?id=68565&ntf=true",
             },
         ],
@@ -124,8 +124,8 @@ SYMBOL_LIFECYCLE_OVERRIDES: dict[str, dict[str, Any]] = {
                 "url": "https://www.merolagani.com/CompanyList.aspx",
             },
             {
-                "label": "NPTrade24 — BNL latest recorded market activity",
-                "url": "https://np.nptrade24.com/stock/BNL",
+                "label": "QuantNepal — BNL recent trading sessions and volumes",
+                "url": "https://www.quantnepal.com/nepse/BNL",
             },
         ],
     },
