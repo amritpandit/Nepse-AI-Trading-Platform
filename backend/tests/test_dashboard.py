@@ -458,34 +458,43 @@ class TestEightPagesExist:
 
 
 class TestSnapshotFreshness:
-    """Tests for latest-session coverage and visible stale-snapshot exceptions."""
+    """Tests for latest-session and freshness-window coverage."""
 
-    def test_latest_session_coverage_and_exceptions(self) -> None:
+    def test_latest_session_separates_recent_gaps_from_stale_data(self) -> None:
         frame = pd.DataFrame(
             [
                 {"Symbol": "AAA", "As of": "2026-11-27", "Data status": "current"},
-                {"Symbol": "BBB", "As of": "2026-11-27", "Data status": "current"},
-                {"Symbol": "CCC", "As of": "2026-11-23", "Data status": "stale"},
+                {"Symbol": "BBB", "As of": "2026-11-23", "Data status": "current"},
+                {"Symbol": "CCC", "As of": "2026-11-19", "Data status": "stale"},
                 {"Symbol": "DDD", "As of": None, "Data status": "unknown"},
             ]
         )
 
-        latest_session, latest_count, exceptions = summarize_snapshot_freshness(frame)
-
-        assert latest_session == "2026-11-27"
-        assert latest_count == 2
-        assert exceptions["Symbol"].tolist() == ["DDD", "CCC"]
-
-    def test_empty_frame_has_no_latest_session(self) -> None:
-        latest_session, latest_count, exceptions = summarize_snapshot_freshness(
-            pd.DataFrame(columns=["Symbol", "As of", "Data status"])
+        latest, exact_count, within_window_count, stale, recent_gaps = (
+            summarize_snapshot_freshness(frame, reference_session="2026-11-27")
         )
 
-        assert latest_session is None
-        assert latest_count == 0
-        assert exceptions.empty
+        assert latest == "2026-11-27"
+        assert exact_count == 1
+        assert within_window_count == 2
+        assert stale["Symbol"].tolist() == ["DDD", "CCC"]
+        assert recent_gaps["Symbol"].tolist() == ["BBB"]
 
-    def test_all_missing_dates_are_reported(self) -> None:
+    def test_empty_frame_has_no_latest_session(self) -> None:
+        latest, exact_count, within_window_count, stale, recent_gaps = (
+            summarize_snapshot_freshness(
+                pd.DataFrame(columns=["Symbol", "As of", "Data status"]),
+                reference_session="2026-11-27",
+            )
+        )
+
+        assert latest is None
+        assert exact_count == 0
+        assert within_window_count == 0
+        assert stale.empty
+        assert recent_gaps.empty
+
+    def test_all_missing_dates_are_stale(self) -> None:
         frame = pd.DataFrame(
             [
                 {"Symbol": "AAA", "As of": None},
@@ -493,8 +502,12 @@ class TestSnapshotFreshness:
             ]
         )
 
-        latest_session, latest_count, exceptions = summarize_snapshot_freshness(frame)
+        latest, exact_count, within_window_count, stale, recent_gaps = (
+            summarize_snapshot_freshness(frame, reference_session="2026-11-27")
+        )
 
-        assert latest_session is None
-        assert latest_count == 0
-        assert len(exceptions) == 2
+        assert latest == "2026-11-27"
+        assert exact_count == 0
+        assert within_window_count == 0
+        assert len(stale) == 2
+        assert recent_gaps.empty
