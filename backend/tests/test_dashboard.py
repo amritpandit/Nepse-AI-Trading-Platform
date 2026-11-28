@@ -458,7 +458,7 @@ class TestEightPagesExist:
 
 
 class TestSnapshotFreshness:
-    """Tests for latest-session and freshness-window coverage."""
+    """Tests for latest-session coverage and visible stale-snapshot exceptions."""
 
     def test_latest_session_separates_recent_gaps_from_stale_data(self) -> None:
         frame = pd.DataFrame(
