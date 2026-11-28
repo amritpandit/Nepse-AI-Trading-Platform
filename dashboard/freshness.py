@@ -1,7 +1,5 @@
 """Pure market-data freshness helpers shared by the Streamlit screener and tests."""
 
-from typing import Any
-
 import pandas as pd
 
 
