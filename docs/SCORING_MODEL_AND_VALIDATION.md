@@ -79,12 +79,17 @@ reference notional. It does not fit or retune weights on test folds. The
 separate 20-session breakout event study is not a validation of the full
 composite scoring model.
 
-As of this snapshot, the Neon database has no persisted rows in `backtests`,
+As of 29 November 2026, the latest successful automated import and scan
+processed all 281 of 281 active ordinary shares in the current universe and
+the latest stock-price and NEPSE-index session in the database was 27 November
+2026. This confirms current-universe pipeline coverage for that session; it
+does not remove delisted-security survivorship bias or corporate-action
+adjustment risk.
+
+The Neon database has no persisted portfolio backtest rows in `backtests`,
 `models` or `trades`. No portfolio-wide historical validation,
 risk-adjusted performance or live/paper-trading result has been established
-from those tables. The raw price source is not corporate-action adjusted, 45
-listed ordinary-share symbols are not yet present in Neon, and the index
-history is one session behind stock prices.
+from those tables.
 
 Therefore the score weights and thresholds should be regarded as a
 pre-specified research hypothesis, not a globally proven NEPSE strategy. Do
