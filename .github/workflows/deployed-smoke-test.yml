@@ -69,6 +69,54 @@ jobs:
           echo "Automation overview did not return the expected production data contract."
           exit 1
 
+      - name: Verify AI scan history and forward-performance API contracts
+        shell: bash
+        env:
+          API_BASE: https://nepse-ai-platform-api-lfsv.onrender.com
+        run: |
+          set -euo pipefail
+
+          automation_history="$(curl --silent --show-error --fail --max-time 30 "$API_BASE/research/automation/history?limit=50")"
+          printf '%s' "$automation_history" | python -c '
+          import json
+          import sys
+          payload = json.load(sys.stdin)
+          assert isinstance(payload.get("count"), int)
+          runs = payload.get("runs")
+          assert isinstance(runs, list)
+          if runs:
+              latest = runs[0]
+              assert {"job_type", "status", "started_at", "summary"} <= latest.keys()
+          print(f"Automation history contract passed: {len(runs)} run(s).")
+          '
+
+          signal_history="$(curl --silent --show-error --fail --max-time 30 "$API_BASE/research/signals/history?limit=10&triggers_only=true")"
+          printf '%s' "$signal_history" | python -c '
+          import json
+          import sys
+          payload = json.load(sys.stdin)
+          assert isinstance(payload.get("count"), int)
+          signals = payload.get("signals")
+          assert isinstance(signals, list)
+          if signals:
+              assert {"date", "symbol", "signal", "forward_performance"} <= signals[0].keys()
+          print(f"Persisted signal history contract passed: {len(signals)} trigger(s).")
+          '
+
+          forward_performance="$(curl --silent --show-error --fail --max-time 30 "$API_BASE/research/signals/performance?limit=100")"
+          printf '%s' "$forward_performance" | python -c '
+          import json
+          import sys
+          payload = json.load(sys.stdin)
+          assert payload.get("model_version") == "sector-stock-score-v1"
+          horizons = payload.get("horizons")
+          assert isinstance(horizons, dict)
+          for horizon in ("1", "5", "10", "20"):
+              assert horizon in horizons
+              assert {"buy", "sell"} <= horizons[horizon].keys()
+          print("1/5/10/20-session BUY/SELL forward-performance contract passed.")
+          '
+
       - name: Verify dashboard health
         shell: bash
         run: |
