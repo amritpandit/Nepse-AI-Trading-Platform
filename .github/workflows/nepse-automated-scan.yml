@@ -612,37 +612,49 @@ jobs:
           source_dates = {}
           download_error_symbols = set()
           source_date_unavailable_symbols = set()
+          latest_symbol_attempts = set()
+          # History is newest-first; stable sorting by batch offset preserves
+          # newest-first order among retries of the same batch.
           for row in imports:
               detail = summary_of(row)
               raw_dates = detail.get("source_latest_dates")
-              if isinstance(raw_dates, dict):
-                  for symbol, source_date in raw_dates.items():
-                      if not isinstance(symbol, str):
-                          continue
-                      normalized = symbol.strip().upper()
-                      if not normalized:
-                          continue
-                      if isinstance(source_date, str) and source_date:
-                          source_dates[normalized] = max(
-                              source_dates.get(normalized, ""),
-                              source_date[:10],
-                          )
-                      else:
-                          source_date_unavailable_symbols.add(normalized)
+              raw_dates = raw_dates if isinstance(raw_dates, dict) else {}
               raw_download_errors = detail.get("download_error_symbols")
-              if isinstance(raw_download_errors, list):
-                  download_error_symbols.update(
+              raw_download_errors = (
+                  {
                       str(symbol).strip().upper()
                       for symbol in raw_download_errors
                       if str(symbol).strip()
-                  )
+                  }
+                  if isinstance(raw_download_errors, list)
+                  else set()
+              )
               raw_missing_dates = detail.get("source_date_unavailable_symbols")
-              if isinstance(raw_missing_dates, list):
-                  source_date_unavailable_symbols.update(
+              raw_missing_dates = (
+                  {
                       str(symbol).strip().upper()
                       for symbol in raw_missing_dates
                       if str(symbol).strip()
-                  )
+                  }
+                  if isinstance(raw_missing_dates, list)
+                  else set()
+              )
+              attempted = (
+                  {str(symbol).strip().upper() for symbol in raw_dates if str(symbol).strip()}
+                  | raw_download_errors
+                  | raw_missing_dates
+              )
+              for symbol in attempted:
+                  if symbol in latest_symbol_attempts:
+                      continue
+                  latest_symbol_attempts.add(symbol)
+                  source_date = raw_dates.get(symbol)
+                  if isinstance(source_date, str) and source_date:
+                      source_dates[symbol] = source_date[:10]
+                  else:
+                      source_date_unavailable_symbols.add(symbol)
+                  if symbol in raw_download_errors:
+                      download_error_symbols.add(symbol)
 
           current_symbols = []
           lagging_symbols = []
@@ -710,7 +722,7 @@ jobs:
                   "",
                   "| Stage | Records | Successful | Failed |",
                   "|---|---:|---:|---:|",
-                  f"| Market-data import batches | {len(imports)} | {successful} | {failed} |",
+                  f"| Market-data import attempts | {len(imports)} | {successful} | {failed} |",
                   f"| Full-universe scan | {len(scans)} | {scan_success} | {scan_failed} |",
                   "",
               ])
@@ -722,9 +734,9 @@ jobs:
                       f"- Latest NEPSE index session: **{latest_index_date}**",
                       f"- Catalogue symbols: **{catalogue_count or 'unavailable'}**",
                       f"- Symbols with a source date: **{len(source_dates)}**",
-                      f"- Symbols without a source date: **{max(catalogue_count - len(source_dates), 0) if catalogue_count else 'unavailable'}**",
-                  f"- Confirmed CSV download failures: **{len(download_error_symbols)}**",
-                  f"- Source dates unavailable: **{len(source_date_unavailable_symbols)}**",
+                          f"- Symbols without a source date: **{max(catalogue_count - len(source_dates), 0) if catalogue_count else 'unavailable'}**",
+                      f"- Confirmed CSV download failures: **{len(download_error_symbols)}**",
+                      f"- Source dates unavailable: **{len(source_date_unavailable_symbols)}**",
                       f"- Current at index session: **{len(current_symbols)}**",
                       f"- Behind index session: **{len(lagging_symbols)}**",
                       f"- Later than index session: **{len(future_symbols)}**",
