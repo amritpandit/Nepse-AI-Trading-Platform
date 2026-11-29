@@ -1070,6 +1070,10 @@ class VectorizedBacktestEngine(BacktestEngine):
     ) -> None:
         self.initial_capital = initial_capital
         self.commission_rate = commission_rate
+        # This legacy vectorized path retains its required flat-commission setting.
+        # Keep a separately typed attribute because the scalar engine now allows None
+        # to select the effective-dated Nepal fee model.
+        self.vectorized_commission_rate: Decimal = commission_rate
         self.slippage_bps = slippage_bps
         self.min_volume_threshold = min_volume_threshold
         self.execution_delay_bars = execution_delay_bars
@@ -1109,7 +1113,7 @@ class VectorizedBacktestEngine(BacktestEngine):
 
         config_used = {
             "initial_capital": float(self.initial_capital),
-            "commission_rate": float(self.commission_rate),
+            "commission_rate": float(self.vectorized_commission_rate),
             "slippage_bps": float(self.slippage_bps),
             "symbols": symbols,
             "start_date": start_date,
@@ -1316,7 +1320,7 @@ class VectorizedBacktestEngine(BacktestEngine):
 
                 if signal == "BUY" and symbol not in positions:
                     # Buy with commission and slippage
-                    cost = entry_price * (1 + self.commission_rate)
+                    cost = entry_price * (1 + self.vectorized_commission_rate)
                     qty = int(cash / float(entry_price))
                     if qty > 0 and cash >= float(cost * qty):
                         cash -= float(cost * qty)
