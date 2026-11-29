@@ -375,3 +375,259 @@ jobs:
                   "Stock analysis failures remain: " + str(failures[:20])
               )
           PY
+
+      - name: Publish source freshness and automation audit summary
+        if: ${{ always() }}
+        env:
+          API_BASE: https://nepse-ai-platform-api-lfsv.onrender.com
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_STEP_SUMMARY: ${{ github.step_summary }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          from datetime import date
+          
+          import requests
+          
+          
+          run_id = os.environ["GITHUB_RUN_ID"]
+          base = os.environ["API_BASE"].rstrip("/")
+          records = None
+          audit_error = None
+          
+          # This is a read-only request. Retry briefly if the free API is waking
+          # or restarting; never let report collection hide the original job result.
+          for attempt in range(6):
+              try:
+                  response = requests.get(
+                      f"{base}/research/automation/history",
+                      params={"limit": 500},
+                      timeout=30,
+                  )
+                  if response.status_code in {429, 500, 502, 503, 504} and attempt < 5:
+                      retry_after = response.headers.get("Retry-After")
+                      try:
+                          delay = max(1, min(int(float(retry_after)), 60))
+                      except (TypeError, ValueError):
+                          delay = min(10 * (attempt + 1), 50)
+                      print(
+                          {
+                              "audit_history_retry": attempt + 1,
+                              "status": response.status_code,
+                              "delay_seconds": delay,
+                          },
+                          flush=True,
+                      )
+                      time.sleep(delay)
+                      continue
+                  response.raise_for_status()
+                  payload = response.json()
+                  if not isinstance(payload, dict) or not isinstance(payload.get("runs"), list):
+                      raise ValueError("Automation history returned an unexpected response shape")
+                  records = [
+                      row for row in payload["runs"]
+                      if isinstance(row, dict) and str(row.get("run_key") or "") == run_id
+                  ]
+                  break
+              except (requests.RequestException, ValueError) as exc:
+                  audit_error = type(exc).__name__
+                  if attempt < 5:
+                      time.sleep(min(10 * (attempt + 1), 50))
+          
+          records = records or []
+          imports = [row for row in records if row.get("job_type") == "market_data_import"]
+          scans = [row for row in records if row.get("job_type") == "signal_scan"]
+          imports.sort(key=lambda row: int(row.get("batch_offset") or 0))
+          scans.sort(key=lambda row: str(row.get("started_at") or ""))
+          
+          def summary_of(row):
+              value = row.get("summary")
+              return value if isinstance(value, dict) else {}
+          
+          latest_index_date = next(
+              (
+                  str(summary_of(row).get("source_latest_index_date"))
+                  for row in imports
+                  if summary_of(row).get("source_latest_index_date")
+              ),
+              None,
+          )
+          source_dates = {}
+          for row in imports:
+              raw_dates = summary_of(row).get("source_latest_dates")
+              if not isinstance(raw_dates, dict):
+                  continue
+              for symbol, source_date in raw_dates.items():
+                  if isinstance(symbol, str) and isinstance(source_date, str):
+                      normalized = symbol.strip().upper()
+                      if normalized and source_date:
+                          source_dates[normalized] = max(
+                              source_dates.get(normalized, ""),
+                              source_date[:10],
+                          )
+          
+          current_symbols = []
+          lagging_symbols = []
+          future_symbols = []
+          if latest_index_date:
+              for symbol, source_date in source_dates.items():
+                  if source_date == latest_index_date:
+                      current_symbols.append(symbol)
+                  elif source_date < latest_index_date:
+                      lagging_symbols.append((symbol, source_date))
+                  else:
+                      future_symbols.append((symbol, source_date))
+          
+          repository = os.environ["GITHUB_REPOSITORY"]
+          run_url = (
+              f'{os.environ["GITHUB_SERVER_URL"]}/{repository}/actions/runs/{run_id}'
+          )
+          job_status = os.environ.get("JOB_STATUS", "unknown")
+          lines = [
+              f"# NEPSE post-market automation audit — run {run_id}",
+              "",
+              f"- **Workflow result:** {job_status.upper()}",
+              f"- **Run:** [Open GitHub Actions run]({run_url})",
+              f"- **Persisted audit records:** {len(records)}",
+              "",
+          ]
+          
+          if records is None:
+              # Kept for defensive clarity; records is normalized below.
+              lines.extend(["**Audit history unavailable.**", ""])
+          elif audit_error and not records:
+              lines.extend([
+                  f"**Audit history could not be retrieved** ({audit_error}). "
+                  "The workflow result above remains authoritative.",
+                  "",
+              ])
+          elif not records:
+              lines.extend([
+                  "**No persisted automation records were found for this run ID.**",
+                  "Check API availability and the automation-run history endpoint.",
+                  "",
+              ])
+          else:
+              successful = sum(row.get("status") == "success" for row in imports)
+              failed = sum(row.get("status") == "failed" for row in imports)
+              scan_success = sum(row.get("status") == "success" for row in scans)
+              scan_failed = sum(row.get("status") == "failed" for row in scans)
+              lines.extend([
+                  "## Pipeline totals",
+                  "",
+                  "| Stage | Records | Successful | Failed |",
+                  "|---|---:|---:|---:|",
+                  f"| Market-data import batches | {len(imports)} | {successful} | {failed} |",
+                  f"| Full-universe scan | {len(scans)} | {scan_success} | {scan_failed} |",
+                  "",
+              ])
+              
+              if latest_index_date:
+                  lines.extend([
+                      "## Per-symbol source freshness",
+                      "",
+                      f"- Latest NEPSE index session: **{latest_index_date}**",
+                      f"- Symbols with a source date: **{len(source_dates)}**",
+                      f"- Current at index session: **{len(current_symbols)}**",
+                      f"- Behind index session: **{len(lagging_symbols)}**",
+                      f"- Later than index session: **{len(future_symbols)}**",
+                      "",
+                  ])
+                  if lagging_symbols:
+                      lines.extend([
+                          "| Lagging symbol | Latest source date |",
+                          "|---|---|",
+                      ])
+                      lines.extend(
+                          f"| {symbol} | {source_date} |"
+                          for symbol, source_date in sorted(lagging_symbols)[:50]
+                      )
+                      lines.append("")
+                  if future_symbols:
+                      lines.extend([
+                          "Symbols with source dates later than the latest index date: "
+                          + ", ".join(
+                              f"{symbol} ({source_date})"
+                              for symbol, source_date in sorted(future_symbols)[:20]
+                          ),
+                          "",
+                      ])
+              else:
+                  lines.extend([
+                      "## Per-symbol source freshness",
+                      "",
+                      f"- Latest index session was not recorded in this run.",
+                      f"- Symbols with a source date: **{len(source_dates)}**",
+                      "",
+                  ])
+              
+              lines.extend([
+                  "## Batch-level audit",
+                  "",
+                  "| Offset | Status | Symbols succeeded/requested | Rows inserted | Rows updated | Error category |",
+                  "|---:|---|---:|---:|---:|---|",
+              ])
+              for row in imports:
+                  detail = summary_of(row)
+                  requested = detail.get("symbols_requested", "—")
+                  succeeded = detail.get("symbols_succeeded", "—")
+                  lines.append(
+                      f"| {row.get('batch_offset') if row.get('batch_offset') is not None else '—'} "
+                      f"| {row.get('status', 'unknown')} "
+                      f"| {succeeded}/{requested} "
+                      f"| {row.get('records_inserted', 0)} "
+                      f"| {row.get('records_updated', 0)} "
+                      f"| {row.get('error_category') or '—'} |"
+                  )
+              if not imports:
+                  lines.append("| — | no import batches recorded | — | — | — | — |")
+              lines.append("")
+              
+              for row in scans:
+                  detail = summary_of(row)
+                  lines.extend([
+                      "## Full-universe scan",
+                      "",
+                      f"- Status: **{row.get('status', 'unknown')}**",
+                      f"- Session: **{detail.get('as_of') or 'unavailable'}**",
+                      f"- Eligible shares: **{detail.get('eligible_stocks', '—')}**",
+                      f"- Analyzed: **{detail.get('stocks_analyzed', '—')}**",
+                      f"- Scan coverage: **{detail.get('scan_coverage_pct', '—')}%**",
+                      f"- Snapshots saved: **{detail.get('snapshots_saved', '—')}**",
+                      f"- Per-symbol analysis failures: **{detail.get('analysis_failure_count', '—')}**",
+                      f"- Error category: **{row.get('error_category') or '—'}**",
+                      "",
+                  ])
+                  failures = detail.get("analysis_failures")
+                  if isinstance(failures, list) and failures:
+                      lines.extend([
+                          "| Symbol | Reason |",
+                          "|---|---|",
+                      ])
+                      for failure in failures[:30]:
+                          if isinstance(failure, dict):
+                              symbol = str(failure.get("symbol") or "—").replace("|", "/")
+                              reason = str(failure.get("reason") or "—").replace("|", "/")
+                              lines.append(f"| {symbol} | {reason} |")
+                      lines.append("")
+          
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              output.write("\n".join(lines) + "\n")
+          
+          print(
+              {
+                  "audit_records": len(records),
+                  "import_batches": len(imports),
+                  "scan_records": len(scans),
+                  "index_session": latest_index_date,
+                  "source_dated_symbols": len(source_dates),
+                  "lagging_symbols": len(lagging_symbols),
+                  "audit_history_error": audit_error,
+              },
+              flush=True,
+          )
+          PY
