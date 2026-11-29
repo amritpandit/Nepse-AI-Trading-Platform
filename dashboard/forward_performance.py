@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 FORWARD_HORIZONS = (1, 5, 10, 20)
@@ -16,6 +17,60 @@ def _count(value: Any) -> int:
         return max(int(value or 0), 0)
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _percentage(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return round(number, 2) if math.isfinite(number) else None
+
+
+def build_pipeline_health_summary(overview: Any) -> dict[str, Any]:
+    """Normalize the production data-readiness and automation overview for the dashboard."""
+    payload = _mapping(overview)
+    market = _mapping(payload.get("market_data"))
+    index = _mapping(payload.get("nepse_index"))
+    signals = _mapping(payload.get("signals"))
+    automation = _mapping(payload.get("automation"))
+    latest_run = _mapping(automation.get("latest_run"))
+    source = _mapping(payload.get("source_diagnostics"))
+    gaps = market.get("latest_session_gaps")
+    gaps = [row for row in gaps if isinstance(row, dict)] if isinstance(gaps, list) else []
+    is_scan = latest_run.get("job_type") == "signal_scan"
+
+    return {
+        "as_of": payload.get("as_of"),
+        "active_ordinary_shares": _count(market.get("active_ordinary_shares")),
+        "shares_with_latest_session": _count(market.get("shares_with_latest_session")),
+        "latest_session_coverage_pct": _percentage(
+            market.get("latest_session_coverage_pct")
+        ),
+        "latest_price_date": market.get("latest_price_date"),
+        "latest_index_date": index.get("latest_date"),
+        "signal_snapshot_count": _count(signals.get("snapshot_count")),
+        "buy_trigger_count": _count(signals.get("buy_trigger_count")),
+        "sell_trigger_count": _count(signals.get("sell_trigger_count")),
+        "source_import_status": str(source.get("status") or "unavailable"),
+        "source_import_complete": source.get("import_complete") is True,
+        "import_batch_count": _count(source.get("batch_count")),
+        "successful_import_batches": _count(source.get("successful_batches")),
+        "failed_import_batches": _count(source.get("failed_batches")),
+        "source_status_counts": _mapping(source.get("status_counts")),
+        "latest_run_job_type": latest_run.get("job_type"),
+        "latest_run_status": latest_run.get("status"),
+        "latest_scan_coverage_pct": (
+            _percentage(latest_run.get("scan_coverage_pct")) if is_scan else None
+        ),
+        "latest_scan_snapshot_coverage_pct": (
+            _percentage(latest_run.get("snapshot_coverage_pct")) if is_scan else None
+        ),
+        "latest_scan_failure_count": (
+            _count(latest_run.get("analysis_failure_count")) if is_scan else None
+        ),
+        "latest_session_gaps": gaps,
+    }
 
 
 def build_forward_performance_rows(horizons: Any) -> list[dict[str, Any]]:

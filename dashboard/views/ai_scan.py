@@ -8,6 +8,7 @@ import streamlit as st
 from common import API_BASE, auth_headers
 from forward_performance import (
     build_forward_performance_rows,
+    build_pipeline_health_summary,
     build_signal_ledger_rows,
 )
 
@@ -203,7 +204,104 @@ def render_ai_signal_centre() -> None:
 
     st.divider()
 
- 
+
+def _render_pipeline_readiness() -> None:
+    """Show live market-data coverage and the most recent automated scan health."""
+    st.subheader("📊 Market data & automation readiness")
+    try:
+        response = requests.get(
+            f"{API_BASE}/research/automation/overview",
+            timeout=45,
+        )
+        response.raise_for_status()
+        summary = build_pipeline_health_summary(response.json())
+    except (requests.RequestException, ValueError) as exc:
+        st.warning(f"Market-data readiness is temporarily unavailable: {exc}")
+        return
+
+    eligible = summary["active_ordinary_shares"]
+    latest_covered = summary["shares_with_latest_session"]
+    latest_coverage = summary["latest_session_coverage_pct"]
+    latest_run_type = summary["latest_run_job_type"] or "unavailable"
+    latest_run_status = summary["latest_run_status"] or "unavailable"
+    scan_coverage = summary["latest_scan_coverage_pct"]
+    scan_coverage_label = (
+        f"{scan_coverage:.2f}%" if scan_coverage is not None else "N/A"
+    )
+    import_batches = (
+        f"{summary['successful_import_batches']:,}/"
+        f"{summary['import_batch_count']:,}"
+    )
+    coverage_label = (
+        f"{latest_covered:,}/{eligible:,}"
+        if eligible
+        else "N/A"
+    )
+    if latest_coverage is not None:
+        coverage_label = f"{coverage_label} · {latest_coverage:.2f}%"
+
+    first_row = st.columns(4)
+    first_row[0].metric("Eligible ordinary shares", f"{eligible:,}")
+    first_row[1].metric("Latest-session price coverage", coverage_label)
+    first_row[2].metric("Latest price date", summary["latest_price_date"] or "N/A")
+    first_row[3].metric("NEPSE Index date", summary["latest_index_date"] or "N/A")
+
+    second_row = st.columns(4)
+    import_status = summary["source_import_status"].upper()
+    second_row[0].metric("Source archive", import_status)
+    second_row[1].metric("Successful import batches", import_batches)
+    second_row[2].metric(
+        "Latest full-universe scan",
+        scan_coverage_label,
+        delta=f"{latest_run_status.upper()} · {latest_run_type}",
+    )
+    second_row[3].metric(
+        "Persisted signals",
+        f"{summary['signal_snapshot_count']:,}",
+        delta=(
+            f"{summary['buy_trigger_count']:,} BUY · "
+            f"{summary['sell_trigger_count']:,} SELL"
+        ),
+    )
+
+    if not summary["source_import_complete"]:
+        st.warning(
+            "Source archive reconciliation is incomplete. Review the automated "
+            "pipeline history and the source diagnostics before relying on scan results."
+        )
+    elif summary["failed_import_batches"]:
+        st.warning(
+            f"{summary['failed_import_batches']:,} source import batch(es) failed "
+            "in the latest audited workflow."
+        )
+    if summary["latest_scan_failure_count"]:
+        st.warning(
+            f"The latest scan reported {summary['latest_scan_failure_count']:,} "
+            "per-symbol analysis failure(s)."
+        )
+
+    gaps = summary["latest_session_gaps"]
+    if gaps:
+        with st.expander(
+            f"Symbols without a price bar on the latest session ({len(gaps)})"
+        ):
+            gap_frame = pd.DataFrame(
+                [
+                    {
+                        "Symbol": row.get("symbol"),
+                        "Company": row.get("name"),
+                        "Sector": row.get("sector"),
+                        "Last stored price date": row.get("last_price_date"),
+                    }
+                    for row in gaps
+                ]
+            )
+            st.dataframe(gap_frame, use_container_width=True, hide_index=True)
+            st.caption(
+                "A missing bar on the latest archive date may reflect no trade in that "
+                "session, especially for illiquid securities; it is not automatically "
+                "evidence of an import failure."
+            )
 
 
 def page_ai_scan() -> None:
@@ -213,6 +311,7 @@ def page_ai_scan() -> None:
         "Run an explainable research scan across the eligible ordinary-share universe, "
         "record BUY/SELL triggers, and monitor 1/5/10/20-session forward outcomes."
     )
+    _render_pipeline_readiness()
     st.subheader("⚙️ Automated pipeline history")
     try:
         automation_response = requests.get(
