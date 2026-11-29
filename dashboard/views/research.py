@@ -573,9 +573,9 @@ def page_research() -> None:
                 )
 
     with tab_validation:
-        st.subheader("Universe-level historical score validation")
+        st.subheader("Universe-level chronological holdout validation")
         st.caption(
-            "Run and save a reproducible chronological holdout evaluation of the canonical "
+            "Run and save a reproducible single-split chronological holdout evaluation of the canonical "
             "sector-stock-score-v1 model. Saved runs are retained in the database by user."
         )
         validation_sector = st.text_input(
@@ -610,7 +610,7 @@ def page_research() -> None:
             step=10,
             key="research_validation_offset",
         )
-        if st.button("Run & Save Universe Walk-forward Validation", key="research_universe_validation"):
+        if st.button("Run & Save Chronological Holdout Validation", key="research_universe_validation"):
             params = {
                 "limit": int(validation_limit),
                 "offset": int(validation_offset),
@@ -722,6 +722,7 @@ def page_research() -> None:
                 )
                 methodology = result_data.get("methodology", {})
                 st.caption(
+                    "This is a single 70/30 chronological holdout, not multi-fold walk-forward validation. "
                     "Symbols are evaluated in ticker order in bounded batches. Increase the offset "
                     "to inspect later symbols in the active ordinary-share universe."
                 )
