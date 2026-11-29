@@ -921,9 +921,15 @@ class BacktestService:
         A fresh engine is created for every run so one user's commission,
         slippage, capital or execution-delay settings cannot leak into another run.
         """
+        configured_commission = config.get("commission_rate")
+        commission_rate = (
+            Decimal(str(configured_commission))
+            if configured_commission is not None
+            else None
+        )
         return BacktestEngine(
             initial_capital=Decimal(str(config.get("initial_capital", 1000000.0))),
-            commission_rate=Decimal(str(config.get("commission_rate", 0.005))),
+            commission_rate=commission_rate,
             slippage_bps=Decimal(str(config.get("slippage_bps", 5.0))),
             execution_delay_bars=int(config.get("execution_delay_bars", 1)),
             data_quality_gate=DataQualityGate(session=session),
