@@ -606,7 +606,6 @@ class TestForwardPerformanceFormatting:
         assert rows[1]["5-session status"] == "not_recorded"
 
 
-
 class TestPipelineHealthFormatting:
     """Tests for the AI scan page's production readiness summary."""
 
