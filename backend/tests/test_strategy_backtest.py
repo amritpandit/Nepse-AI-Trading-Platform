@@ -504,7 +504,6 @@ class TestBacktestExecutionConfig:
         assert engine.slippage_bps == Decimal("12")
         assert engine.execution_delay_bars == 2
 
-
     def test_service_defaults_to_effective_dated_nepal_fee_model(
         self,
         db_session: Session,
