@@ -41,7 +41,9 @@ class BacktestConfig(BaseModel):
     start_date: str
     end_date: str
     initial_capital: float = Field(default=1000000.0, gt=0)
-    commission_rate: float = Field(default=0.005, ge=0, le=0.1)
+    # None uses the effective-dated Nepal fee model; a numeric override
+    # preserves legacy flat-commission reproducibility.
+    commission_rate: float | None = Field(default=None, ge=0, le=0.1)
     slippage_bps: float = Field(default=5.0, ge=0, le=1000)
     execution_delay_bars: int = Field(default=1, ge=1, le=10)
 
