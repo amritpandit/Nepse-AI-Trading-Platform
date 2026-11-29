@@ -4,18 +4,18 @@ from __future__ import annotations
 import statistics
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
 from app.models.stock import Stock
-from app.services.stock_lifecycle import is_symbol_tradable
-from app.services.stock_lifecycle import get_symbol_lifecycle
 from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
-from sqlalchemy.orm import Session
+from app.services.stock_lifecycle import get_symbol_lifecycle, is_symbol_tradable
 
 # Price gaps beyond the normal daily band are treated as possible corporate
 # actions or source errors. Raw source prices are not silently adjusted.
