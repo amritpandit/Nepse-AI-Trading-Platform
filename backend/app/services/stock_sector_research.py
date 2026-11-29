@@ -1463,9 +1463,9 @@ def _historical_score_validation(
                 sell_trigger_indices.append(index)
                 sell_dates.append(rows[index].date.isoformat())
                 for horizon in horizons:
-                    exit_close = float(rows[index + horizon].close)
+                    sell_exit_close = float(rows[index + horizon].close)
                     sell_following[str(horizon)].append(
-                        exit_close / float(entry_open) - 1.0
+                        sell_exit_close / float(entry_open) - 1.0
                     )
 
     results: dict[str, Any] = {}
