@@ -158,8 +158,8 @@ def test_default_backtest_uses_effective_dated_nepse_cost_model() -> None:
     [
         # Crossing NPR 50,000 moves 0.36% down to 0.33%.
         (Decimal("10"), Decimal("50183"), 4997),
-        # Crossing NPR 500,000 moves 0.33% down to 0.31%.
-        (Decimal("10"), Decimal("501675"), 50002),
+        # Crossing NPR 500,000 moves 0.33% down to 0.306%.
+        (Decimal("10"), Decimal("501675"), 50004),
         # Crossing NPR 2,000,000 moves 0.31% down to 0.27%.
         (Decimal("100"), Decimal("2006450"), 20007),
         # Crossing NPR 10,000,000 moves 0.27% down to 0.24%.
@@ -228,3 +228,23 @@ def test_buy_quantity_is_capped_to_cash_after_all_fees() -> None:
         "BUY",
     )["transaction_cost"]
     assert next_notional + next_fees > Decimal("50100")
+
+
+
+@pytest.mark.parametrize(
+    ("notional", "expected_rate"),
+    [
+        (Decimal("500001"), Decimal("0.00306")),
+        (Decimal("10000001"), Decimal("0.00243")),
+    ],
+)
+def test_current_high_value_commission_tiers_use_published_precision(
+    notional: Decimal,
+    expected_rate: Decimal,
+) -> None:
+    rate, schedule = NepalEquityTransactionCostModel.commission_rate_for(
+        notional,
+        date(2026, 11, 24),
+    )
+    assert rate == expected_rate
+    assert schedule.version == "nepse_commission_2024"
