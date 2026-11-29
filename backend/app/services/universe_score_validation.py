@@ -473,8 +473,7 @@ class UniverseScoreValidationService:
 
             twenty = aggregate_horizons["20"]
             rank_eligible = (
-                len(fold_rows) == folds
-                and all(item["status"] == "evaluated" for item in fold_rows)
+                all_folds_evaluated
                 and twenty["buy_samples"] >= min_samples
                 and twenty["nepse_benchmark_samples"] >= min_samples
                 and folds_with_20d_samples >= 2
@@ -489,20 +488,22 @@ class UniverseScoreValidationService:
                 and positive_excess_folds < folds_with_20d_samples / 2
                 else "mixed_or_no_directional_edge"
             )
+            completed_folds = sum(
+                1 for item in fold_rows if item["status"] == "evaluated"
+            )
+            all_folds_evaluated = (
+                len(fold_rows) == folds and completed_folds == folds
+            )
             results.append(
                 {
                     "symbol": stock.symbol,
                     "name": stock.name,
                     "sector": stock.sector,
-                    "validation_status": (
-                        "evaluated" if len(fold_rows) == folds
-                        and all(item["status"] == "evaluated" for item in fold_rows)
-                        else "partial"
-                    ),
+                    "validation_status": "evaluated" if all_folds_evaluated else "partial",
                     "clean_history_bars": len(rows),
                     "initial_history_sessions": initial_end,
                     "requested_folds": folds,
-                    "completed_folds": len(fold_rows),
+                    "completed_folds": completed_folds,
                     "buy_trigger_count": buy_triggers,
                     "sell_trigger_count": sell_triggers,
                     "folds_with_20d_samples": folds_with_20d_samples,
