@@ -634,3 +634,69 @@ def test_signal_refresh_normalizes_numpy_values_before_persisting_and_returning(
     assert result["signals"][0]["confirmation_gates"]["trend"] is True
     assert result["market_context"]["confirmed"] is True
     json.dumps(result)
+
+
+def test_import_batch_audit_persists_recovery_and_freshness_context(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeImporter:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        def sync_equities(self, **kwargs: Any) -> dict[str, Any]:
+            assert kwargs["offset"] == 0
+            return {
+                "catalogue_symbols_count": 2,
+                "catalogue_symbols": ["AAA", "BBB"],
+                "symbols": ["AAA", "BBB"],
+                "symbols_requested": 2,
+                "symbols_succeeded": 2,
+                "source_latest_dates": {
+                    "AAA": "2026-11-27",
+                    "BBB": None,
+                },
+                "full_history_backfill_symbols": [],
+                "rows_fetched": 10,
+                "rows_inserted": 4,
+                "rows_updated": 6,
+                "rows_rejected": 1,
+                "errors": [],
+            }
+
+        def sync_nepse_index(self, **kwargs: Any) -> dict[str, Any]:
+            del kwargs
+            return {"source_latest_date": "2026-11-27", "inserted": 3}
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(research_routes, "NepalMarketDataImporter", FakeImporter)
+
+    result = research_routes.automation_import_market_data(
+        db=db_session,
+        _authorized=None,
+        offset=0,
+        batch_size=10,
+        start_date="2026-11-13",
+        end_date=None,
+        run_id="import-recovery-test",
+    )
+
+    assert result["symbols"] == ["AAA", "BBB"]
+    run = db_session.scalar(
+        sa.select(AutomationRun).where(
+            AutomationRun.job_type == "market_data_import",
+            AutomationRun.run_key == "import-recovery-test",
+            AutomationRun.batch_offset == 0,
+        )
+    )
+    assert run is not None
+    assert run.status == "success"
+    assert run.summary is not None
+    assert run.summary["catalogue_symbols"] == ["AAA", "BBB"]
+    assert run.summary["symbols"] == ["AAA", "BBB"]
+    assert run.summary["source_latest_dates"]["AAA"] == "2026-11-27"
+    assert run.summary["download_error_symbols"] == []
+    assert run.summary["source_date_unavailable_symbols"] == ["BBB"]
+    assert run.summary["source_latest_index_date"] == "2026-11-27"
