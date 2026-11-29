@@ -1209,8 +1209,15 @@ def _historical_score_validation(
     benchmark_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     excess_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     sell_following: dict[str, list[float]] = {str(h): [] for h in horizons}
+    buy_gross_results: dict[str, list[float]] = {str(h): [] for h in horizons}
+    buy_entry_fee_results: dict[str, list[float]] = {str(h): [] for h in horizons}
+    buy_exit_fee_results: dict[str, list[float]] = {str(h): [] for h in horizons}
+    buy_total_fee_results: dict[str, list[float]] = {str(h): [] for h in horizons}
+    buy_fee_drag_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     buy_dates: list[str] = []
     sell_dates: list[str] = []
+    unsupported_fee_schedule_events = 0
+    reference_size_rejections = 0
 
     # Match the live scoring model's 20/60/120-session sector-relative
     # strength inputs. A single 20-session value is not enough to represent
@@ -1309,29 +1316,65 @@ def _historical_score_validation(
         ):
             entry_open = rows[index + 1].open
             if entry_open is not None and float(entry_open) > 0:
-                last_buy_index = index
-                buy_trigger_indices.append(index)
-                buy_dates.append(rows[index].date.isoformat())
-                entry_fill = float(entry_open) * (1.0 + SLIPPAGE_BPS / 10_000.0)
-                benchmark_entry = benchmark_by_date.get(rows[index + 1].date)
+                entry_date = rows[index + 1].date
+                event_results: dict[str, dict[str, Any]] = {}
+                event_rejected = False
                 for horizon in horizons:
-                    exit_close = float(rows[index + horizon].close)
-                    exit_fill = exit_close * (1.0 - SLIPPAGE_BPS / 10_000.0)
-                    gross = exit_fill / entry_fill - 1.0
-                    net = (1.0 + gross) * ((1.0 - TRADING_COST_RATE) ** 2) - 1.0
-                    buy_results[str(horizon)].append(net)
-                    benchmark_exit = benchmark_by_date.get(rows[index + horizon].date)
-                    if (
-                        benchmark_entry is not None
-                        and benchmark_entry.open is not None
-                        and benchmark_entry.open > 0
-                        and benchmark_exit is not None
-                    ):
-                        benchmark_return = (
-                            float(benchmark_exit.close) / float(benchmark_entry.open) - 1.0
+                    exit_close = rows[index + horizon].close
+                    try:
+                        event_result = _net_buy_event_return(
+                            entry_open,
+                            exit_close,
+                            entry_date,
+                            rows[index + horizon].date,
                         )
-                        benchmark_results[str(horizon)].append(benchmark_return)
-                        excess_results[str(horizon)].append(net - benchmark_return)
+                    except ValueError:
+                        # Do not invent a fee schedule for dates outside verified coverage.
+                        unsupported_fee_schedule_events += 1
+                        event_rejected = True
+                        break
+                    if event_result is None:
+                        reference_size_rejections += 1
+                        event_rejected = True
+                        break
+                    event_results[str(horizon)] = event_result
+
+                if not event_rejected:
+                    last_buy_index = index
+                    buy_trigger_indices.append(index)
+                    buy_dates.append(rows[index].date.isoformat())
+                    benchmark_entry = benchmark_by_date.get(entry_date)
+                    for horizon in horizons:
+                        key = str(horizon)
+                        event_result = event_results[key]
+                        buy_results[key].append(float(event_result["net_return"]))
+                        buy_gross_results[key].append(float(event_result["gross_return"]))
+                        buy_entry_fee_results[key].append(
+                            float(event_result["entry_fee_npr"])
+                        )
+                        buy_exit_fee_results[key].append(
+                            float(event_result["exit_fee_npr"])
+                        )
+                        buy_total_fee_results[key].append(
+                            float(event_result["total_fee_npr"])
+                        )
+                        buy_fee_drag_results[key].append(
+                            float(event_result["fee_drag_pct"])
+                        )
+                        benchmark_exit = benchmark_by_date.get(rows[index + horizon].date)
+                        if (
+                            benchmark_entry is not None
+                            and benchmark_entry.open is not None
+                            and benchmark_entry.open > 0
+                            and benchmark_exit is not None
+                        ):
+                            benchmark_return = (
+                                float(benchmark_exit.close) / float(benchmark_entry.open) - 1.0
+                            )
+                            benchmark_results[key].append(benchmark_return)
+                            excess_results[key].append(
+                                float(event_result["net_return"]) - benchmark_return
+                            )
 
         sell_price_confirmation = bool(
             indicators.get("breakdown_20d")
@@ -1378,6 +1421,26 @@ def _historical_score_validation(
             "buy_median_net_return": (
                 float(statistics.median(buy_values)) if buy_values else None
             ),
+            "buy_mean_gross_return": (
+                float(statistics.mean(buy_gross_results[key]))
+                if buy_gross_results[key] else None
+            ),
+            "buy_mean_entry_fee_npr": (
+                float(statistics.mean(buy_entry_fee_results[key]))
+                if buy_entry_fee_results[key] else None
+            ),
+            "buy_mean_exit_fee_npr": (
+                float(statistics.mean(buy_exit_fee_results[key]))
+                if buy_exit_fee_results[key] else None
+            ),
+            "buy_mean_total_fee_npr": (
+                float(statistics.mean(buy_total_fee_results[key]))
+                if buy_total_fee_results[key] else None
+            ),
+            "buy_mean_fee_drag_pct": (
+                float(statistics.mean(buy_fee_drag_results[key]))
+                if buy_fee_drag_results[key] else None
+            ),
             "nepse_benchmark_sample_count": len(benchmark_values),
             "nepse_mean_return": (
                 float(statistics.mean(benchmark_values)) if benchmark_values else None
@@ -1413,7 +1476,24 @@ def _historical_score_validation(
             "initial_signal": "completed daily close",
             "entry": "next recorded session open",
             "buy_exit": "fixed horizon close (5, 10 or 20 sessions from signal date)",
-            "one_way_commission_rate": TRADING_COST_RATE,
+            "transaction_cost_model": "nepal_equity_costs_v1",
+            "reference_trade_notional_npr": float(
+                VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR
+            ),
+            "fees": (
+                "Effective-dated broker commission, 0.015% SEBON share fee and "
+                "NPR 25 DP transfer charge on both BUY and SELL transfers; "
+                "before 4 April 2013 the DP convention is the higher of NPR 20 "
+                "or 0.25% of transfer notional."
+            ),
+            "net_return_definition": (
+                "(exit notional minus SELL fees) / (entry notional plus BUY fees) - 1; "
+                "whole-share quantity is floored from the reference notional at the "
+                "slippage-adjusted next-session open."
+            ),
+            "capital_gains_tax_included": False,
+            "unsupported_fee_schedule_events": unsupported_fee_schedule_events,
+            "reference_size_rejections": reference_size_rejections,
             "slippage_bps_per_side": SLIPPAGE_BPS,
             "short_selling": False,
             "corporate_action_adjusted": False,
@@ -1430,6 +1510,11 @@ def _historical_score_validation(
             {
                 "sample_returns": {
                     "buy_net": buy_results,
+                    "buy_gross": buy_gross_results,
+                    "buy_entry_fee_npr": buy_entry_fee_results,
+                    "buy_exit_fee_npr": buy_exit_fee_results,
+                    "buy_total_fee_npr": buy_total_fee_results,
+                    "buy_fee_drag_pct": buy_fee_drag_results,
                     "benchmark": benchmark_results,
                     "excess": excess_results,
                     "sell_following": sell_following,
