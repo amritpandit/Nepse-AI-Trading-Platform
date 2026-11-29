@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
 from app.models.stock import Stock
+from app.services.universe_score_validation import UniverseScoreValidationService
 
 
 def _seed_validation_history(db_session: Session) -> None:
@@ -137,3 +138,48 @@ def test_universe_validation_rejects_invalid_limits(client: TestClient) -> None:
         params={"offset": 501},
     )
     assert invalid_offset.status_code == 422
+
+
+
+def test_expanding_walk_forward_uses_three_ordered_non_overlapping_test_folds(
+    db_session: Session,
+) -> None:
+    _seed_validation_history(db_session)
+    result = UniverseScoreValidationService(db_session).walk_forward(
+        sector="Commercial Bank",
+        limit=2,
+        min_samples=1,
+        folds=3,
+        initial_train_fraction=0.50,
+    )
+
+    assert result["validation_method"] == "expanding_walk_forward_fixed_rule"
+    assert result["fold_count"] == 3
+    assert result["symbols_analyzed"] == 2
+    assert result["methodology"]["portfolio_simulation"] is False
+    assert result["methodology"]["model_training"].startswith("The score model is a frozen")
+    for stock_result in result["results"]:
+        assert stock_result["completed_folds"] == 3
+        assert stock_result["validation_status"] == "evaluated"
+        folds = stock_result["folds"]
+        assert [item["fold"] for item in folds] == [1, 2, 3]
+        for previous, current in zip(folds, folds[1:]):
+            assert previous["test_end_date"] < current["test_start_date"]
+            assert previous["initial_history_end"] < current["test_start_date"]
+        assert set(stock_result["horizons"]) == {"5", "10", "20"}
+        assert stock_result["rank_eligible"] is False or (
+            stock_result["horizons"]["20"]["buy_samples"] >= 1
+            and stock_result["folds_with_20d_samples"] >= 2
+        )
+
+
+def test_walk_forward_rejects_too_many_folds(
+    db_session: Session,
+) -> None:
+    service = UniverseScoreValidationService(db_session)
+    try:
+        service.walk_forward(folds=6)
+    except ValueError as exc:
+        assert "folds must be between 3 and 5" in str(exc)
+    else:
+        raise AssertionError("Expected invalid fold count to be rejected")
