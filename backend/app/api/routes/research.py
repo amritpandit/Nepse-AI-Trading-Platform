@@ -991,6 +991,22 @@ def automation_import_market_data(
         requested = int(result.get("symbols_requested", 0))
         succeeded = int(result.get("symbols_succeeded", 0))
         errors = result.get("errors", [])
+        source_latest_dates = result.get("source_latest_dates", {})
+        source_latest_dates = (
+            source_latest_dates if isinstance(source_latest_dates, dict) else {}
+        )
+        download_error_symbols = sorted(
+            {
+                str(error.get("symbol")).strip().upper()
+                for error in errors
+                if isinstance(error, dict) and error.get("symbol")
+            }
+        ) if isinstance(errors, list) else []
+        source_date_unavailable_symbols = sorted(
+            str(symbol).strip().upper()
+            for symbol, source_date in source_latest_dates.items()
+            if not source_date
+        )
         complete = not errors and requested == succeeded
         audit = _finish_automation_run(
             db,
@@ -1006,7 +1022,13 @@ def automation_import_market_data(
                 "catalogue_symbols_count": int(
                     result.get("catalogue_symbols_count", requested)
                 ),
-                "source_latest_dates": result.get("source_latest_dates", {}),
+                # Include enough immutable context to reconcile a timed-out POST
+                # from read-only audit history without replaying a committed batch.
+                "catalogue_symbols": result.get("catalogue_symbols", []),
+                "symbols": result.get("symbols", []),
+                "source_latest_dates": source_latest_dates,
+                "download_error_symbols": download_error_symbols,
+                "source_date_unavailable_symbols": source_date_unavailable_symbols,
                 "full_history_backfill_symbols": result.get(
                     "full_history_backfill_symbols", []
                 ),
