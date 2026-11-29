@@ -132,6 +132,77 @@ def render_ai_signal_centre() -> None:
         )
 
     st.divider()
+    st.subheader("📚 Signal Ledger & Strategy Test Results")
+    st.caption(
+        "BUY is tested from the next session's open; SELL assumes an existing holder exits "
+        "at the next session's open and compares with continued holding. "
+        "Results use raw, non-corporate-action-adjusted OHLC and are gross of fees, "
+        "slippage, taxes and liquidity effects; review flagged price gaps."
+    )
+    try:
+        performance_response = requests.get(
+            f"{API_BASE}/research/signals/performance",
+            params={"limit": 10000},
+            timeout=30,
+        )
+        performance_response.raise_for_status()
+        performance_payload = performance_response.json()
+        horizon_payload = (
+            performance_payload.get("horizons", {})
+            if isinstance(performance_payload, dict)
+            else {}
+        )
+        performance_rows = build_forward_performance_rows(horizon_payload)
+        if performance_rows:
+            st.dataframe(
+                pd.DataFrame(performance_rows),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption(
+                "Completed samples contain numeric forward returns. Pending outcomes are "
+                "waiting for future trading sessions; unavailable outcomes lack usable bars; "
+                "price-gap reviews are quarantined from the return averages. These states are "
+                "not zero returns."
+            )
+        if isinstance(performance_payload, dict):
+            st.caption(
+                f"BUY records: {performance_payload.get('buy_trigger_count', 0):,} · "
+                f"SELL records: {performance_payload.get('sell_trigger_count', 0):,} · "
+                f"Scorecard records reviewed: {performance_payload.get('records_included', 0):,} · "
+                f"Model: {performance_payload.get('model_version', 'unavailable')}"
+            )
+
+        history_response = requests.get(
+            f"{API_BASE}/research/signals/history",
+            params={"limit": 10000, "triggers_only": True},
+            timeout=30,
+        )
+        history_response.raise_for_status()
+        history_payload = history_response.json()
+        history_rows = history_payload.get("signals", []) if isinstance(history_payload, dict) else []
+        ledger_display = build_signal_ledger_rows(history_rows)
+        if ledger_display:
+            ledger_df = pd.DataFrame(ledger_display)
+            st.dataframe(
+                ledger_df,
+                use_container_width=True,
+                hide_index=True,
+                height=360,
+            )
+            st.download_button(
+                "📥 Export signal ledger (CSV)",
+                data=ledger_df.to_csv(index=False).encode("utf-8"),
+                file_name="nepse_signal_ledger.csv",
+                mime="text/csv",
+                key="signal_ledger_export",
+            )
+        else:
+            st.info("No persisted signal snapshots yet. Sign in and run the AI scan to begin the ledger.")
+    except requests.RequestException as exc:
+        st.warning(f"Signal history/performance is temporarily unavailable: {exc}")
+
+    st.divider()
 
 
 def _render_pipeline_readiness() -> None:
