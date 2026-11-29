@@ -991,6 +991,22 @@ def automation_import_market_data(
         requested = int(result.get("symbols_requested", 0))
         succeeded = int(result.get("symbols_succeeded", 0))
         errors = result.get("errors", [])
+        source_latest_dates = result.get("source_latest_dates", {})
+        source_latest_dates = (
+            source_latest_dates if isinstance(source_latest_dates, dict) else {}
+        )
+        download_error_symbols = sorted(
+            {
+                str(error.get("symbol")).strip().upper()
+                for error in errors
+                if isinstance(error, dict) and error.get("symbol")
+            }
+        ) if isinstance(errors, list) else []
+        source_date_unavailable_symbols = sorted(
+            str(symbol).strip().upper()
+            for symbol, source_date in source_latest_dates.items()
+            if not source_date
+        )
         complete = not errors and requested == succeeded
         audit = _finish_automation_run(
             db,
@@ -1006,7 +1022,13 @@ def automation_import_market_data(
                 "catalogue_symbols_count": int(
                     result.get("catalogue_symbols_count", requested)
                 ),
-                "source_latest_dates": result.get("source_latest_dates", {}),
+                # Include enough immutable context to reconcile a timed-out POST
+                # from read-only audit history without replaying a committed batch.
+                "catalogue_symbols": result.get("catalogue_symbols", []),
+                "symbols": result.get("symbols", []),
+                "source_latest_dates": source_latest_dates,
+                "download_error_symbols": download_error_symbols,
+                "source_date_unavailable_symbols": source_date_unavailable_symbols,
                 "full_history_backfill_symbols": result.get(
                     "full_history_backfill_symbols", []
                 ),
@@ -1214,23 +1236,17 @@ def _source_catalogue_diagnostics(db: Session) -> dict[str, Any]:
         }
 
     catalogue_symbols: set[str] = set()
-    processed_symbols: set[str] = set()
-    source_latest_dates: dict[str, str] = {}
     full_history_backfill_symbols: set[str] = set()
-    download_error_symbols: set[str] = set()
+    # Audit payloads are read newest-first. Keep the latest observed attempt
+    # for each symbol so a transient failed retry does not permanently poison
+    # the final source status after a later successful re-import.
+    latest_symbol_attempt: dict[str, dict[str, Any]] = {}
     for payload in audit_payloads:
         raw_catalogue = payload.get("catalogue_symbols")
         if isinstance(raw_catalogue, list):
             catalogue_symbols.update(
                 str(symbol).strip().upper()
                 for symbol in raw_catalogue
-                if isinstance(symbol, str) and symbol.strip()
-            )
-        raw_processed = payload.get("processed_symbols")
-        if isinstance(raw_processed, list):
-            processed_symbols.update(
-                str(symbol).strip().upper()
-                for symbol in raw_processed
                 if isinstance(symbol, str) and symbol.strip()
             )
         raw_backfills = payload.get("full_history_backfill_symbols")
@@ -1240,18 +1256,66 @@ def _source_catalogue_diagnostics(db: Session) -> dict[str, Any]:
                 for symbol in raw_backfills
                 if isinstance(symbol, str) and symbol.strip()
             )
+
+        raw_processed = payload.get("processed_symbols")
+        processed_in_attempt = (
+            {
+                str(symbol).strip().upper()
+                for symbol in raw_processed
+                if isinstance(symbol, str) and symbol.strip()
+            }
+            if isinstance(raw_processed, list)
+            else set()
+        )
         raw_dates = payload.get("source_latest_dates")
-        if isinstance(raw_dates, dict):
-            for symbol, source_date in raw_dates.items():
-                if isinstance(source_date, str) and source_date:
-                    source_latest_dates[str(symbol).strip().upper()] = source_date
+        dates_in_attempt = (
+            {
+                str(symbol).strip().upper(): source_date
+                for symbol, source_date in raw_dates.items()
+                if isinstance(symbol, str) and symbol.strip()
+            }
+            if isinstance(raw_dates, dict)
+            else {}
+        )
         raw_errors = payload.get("download_errors")
-        if isinstance(raw_errors, list):
-            download_error_symbols.update(
+        download_errors_in_attempt = (
+            {
                 str(error.get("symbol", "")).strip().upper()
                 for error in raw_errors
                 if isinstance(error, dict) and error.get("symbol")
-            )
+            }
+            if isinstance(raw_errors, list)
+            else set()
+        )
+        attempted_symbols = (
+            processed_in_attempt
+            | set(dates_in_attempt)
+            | download_errors_in_attempt
+        )
+        for symbol in attempted_symbols:
+            if symbol in latest_symbol_attempt:
+                continue
+            latest_symbol_attempt[symbol] = {
+                "processed": symbol in processed_in_attempt,
+                "source_date": dates_in_attempt.get(symbol),
+                "download_failed": symbol in download_errors_in_attempt,
+            }
+
+    processed_symbols = {
+        symbol
+        for symbol, attempt in latest_symbol_attempt.items()
+        if attempt["processed"]
+    }
+    source_latest_dates = {
+        symbol: attempt["source_date"]
+        for symbol, attempt in latest_symbol_attempt.items()
+        if isinstance(attempt["source_date"], str) and attempt["source_date"]
+    }
+    download_error_symbols = {
+        symbol
+        for symbol, attempt in latest_symbol_attempt.items()
+        if attempt["download_failed"]
+    }
 
     latest_market_session_date = max(
         (
@@ -1322,9 +1386,35 @@ def _source_catalogue_diagnostics(db: Session) -> dict[str, Any]:
                 }
             )
 
-    successful_batches = sum(1 for run in workflow_runs if run.status == "success")
-    failed_batches = sum(1 for run in workflow_runs if run.status == "failed")
-    all_batches_succeeded = bool(workflow_runs) and successful_batches == len(workflow_runs)
+    latest_attempt_by_offset: dict[int, AutomationRun] = {}
+    unscoped_attempts: list[AutomationRun] = []
+    for run in workflow_runs:
+        if run.batch_offset is None:
+            unscoped_attempts.append(run)
+            continue
+        previous = latest_attempt_by_offset.get(run.batch_offset)
+        if previous is None or (
+            run.started_at,
+            run.id,
+        ) > (
+            previous.started_at,
+            previous.id,
+        ):
+            latest_attempt_by_offset[run.batch_offset] = run
+    effective_batch_runs = [
+        *latest_attempt_by_offset.values(),
+        *unscoped_attempts,
+    ]
+    successful_batches = sum(
+        1 for run in effective_batch_runs if run.status == "success"
+    )
+    failed_batches = sum(
+        1 for run in effective_batch_runs if run.status == "failed"
+    )
+    all_batches_succeeded = (
+        bool(effective_batch_runs)
+        and successful_batches == len(effective_batch_runs)
+    )
     blocking_statuses = {
         "download_failed",
         "not_attempted",
@@ -1349,7 +1439,8 @@ def _source_catalogue_diagnostics(db: Session) -> dict[str, Any]:
         "latest_import_started_at": (
             latest_import.started_at.isoformat() if latest_import.started_at else None
         ),
-        "batch_count": len(workflow_runs),
+        "batch_count": len(effective_batch_runs),
+        "import_attempt_count": len(workflow_runs),
         "successful_batches": successful_batches,
         "failed_batches": failed_batches,
         "import_complete": import_complete,

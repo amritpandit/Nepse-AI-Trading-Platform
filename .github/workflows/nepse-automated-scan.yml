@@ -117,8 +117,113 @@ jobs:
                   datetime.now(ZoneInfo("Asia/Kathmandu")) - timedelta(days=14)
               ).date().isoformat()
 
+          def matching_run_history(params: dict) -> list[dict]:
+              response = requests.get(
+                  f"{base}/research/automation/history",
+                  params={"limit": 500},
+                  timeout=20,
+              )
+              response.raise_for_status()
+              payload = response.json()
+              if not isinstance(payload, dict) or not isinstance(payload.get("runs"), list):
+                  raise RuntimeError("Automation history returned an unexpected response shape")
+              return [
+                  row for row in payload["runs"]
+                  if isinstance(row, dict)
+                  and str(row.get("run_key") or "") == os.environ["GITHUB_RUN_ID"]
+                  and row.get("job_type") == "market_data_import"
+                  and row.get("batch_offset") == params.get("offset")
+              ]
+
+
+          def recover_committed_batch(params: dict) -> tuple[dict | None, str]:
+              """Recover a committed POST from its durable run/offset audit record."""
+              for poll in range(4):
+                  try:
+                      rows = matching_run_history(params)
+                  except (requests.RequestException, ValueError, RuntimeError) as exc:
+                      return None, f"audit_unavailable:{type(exc).__name__}"
+
+                  rows.sort(
+                      key=lambda row: (str(row.get("started_at") or ""), int(row.get("id") or 0))
+                  )
+                  for row in reversed(rows):
+                      summary = row.get("summary")
+                      if not isinstance(summary, dict) or row.get("status") != "success":
+                          continue
+                      if (
+                          summary.get("batch_size") != params.get("batch_size")
+                          or summary.get("start_date") != params.get("start_date")
+                          or summary.get("end_date") != params.get("end_date")
+                      ):
+                          continue
+                      catalogue_symbols = summary.get("catalogue_symbols")
+                      symbols = summary.get("symbols")
+                      source_dates = summary.get("source_latest_dates")
+                      if (
+                          not isinstance(catalogue_symbols, list)
+                          or not catalogue_symbols
+                          or not isinstance(symbols, list)
+                          or not isinstance(source_dates, dict)
+                      ):
+                          return None, "success_record_missing_recovery_context"
+                      requested = int(summary.get("symbols_requested", 0))
+                      succeeded = int(summary.get("symbols_succeeded", 0))
+                      if requested <= 0 or requested != succeeded or len(symbols) != succeeded:
+                          return None, "success_record_inconsistent"
+                      catalogue_count = int(
+                          summary.get("catalogue_symbols_count", len(catalogue_symbols))
+                      )
+                      next_offset = (
+                          int(params["offset"]) + requested
+                          if int(params["offset"]) + requested < catalogue_count
+                          else None
+                      )
+                      return {
+                          "catalogue_symbols_count": catalogue_count,
+                          "catalogue_symbols": catalogue_symbols,
+                          "symbols": symbols,
+                          "symbols_requested": requested,
+                          "symbols_succeeded": succeeded,
+                          "source_latest_dates": source_dates,
+                          "full_history_backfill_symbols": summary.get(
+                              "full_history_backfill_symbols", []
+                          ),
+                          "rows_inserted": int(row.get("records_inserted", 0)),
+                          "rows_updated": int(row.get("records_updated", 0)),
+                          "rows_fetched": int(row.get("records_processed", 0)),
+                          "rows_rejected": int(summary.get("rows_rejected", 0)),
+                          "errors": [],
+                          "next_offset": next_offset,
+                          "index_sync": {
+                              "source_latest_date": summary.get("source_latest_index_date"),
+                              "inserted": int(summary.get("index_records_inserted", 0)),
+                          },
+                          "recovered_from_audit": True,
+                      }, "recovered"
+
+                  if any(row.get("status") == "running" for row in rows):
+                      if poll < 3:
+                          print(
+                              {"audit_recovery_poll": poll + 1, "offset": params["offset"],
+                               "reason": "matching import is still running"},
+                              flush=True,
+                          )
+                          time.sleep(15)
+                          continue
+                      return None, "import_still_running"
+
+                  if not rows and poll < 2:
+                      # The POST may have timed out before the API committed its
+                      # initial audit row. Give the request a moment to arrive.
+                      time.sleep(5)
+                      continue
+                  return None, "no_successful_audit"
+              return None, "import_still_running"
+
+
           def import_batch(params: dict) -> dict:
-              """Refresh OIDC credentials and tolerate the API's rolling deployment."""
+              """Retry bounded imports, reconciling ambiguous POSTs before replay."""
               url = f"{base}/research/automation/import-batch"
               for attempt in range(6):
                   headers = automation_headers()
@@ -130,28 +235,69 @@ jobs:
                           timeout=120,
                       )
                   except requests.RequestException as exc:
+                      recovered, state = recover_committed_batch(params)
+                      if recovered is not None:
+                          print(
+                              {"batch_recovered_from_audit": True, "offset": params["offset"]},
+                              flush=True,
+                          )
+                          return recovered
+                      if state.startswith("audit_unavailable") or state in {
+                          "import_still_running",
+                          "success_record_missing_recovery_context",
+                          "success_record_inconsistent",
+                      }:
+                          raise RuntimeError(
+                              "Import POST outcome is ambiguous and cannot be safely replayed: "
+                              f"{state}"
+                          ) from exc
                       if attempt == 5:
                           raise
                       print(
                           {
                               "api_retry": attempt + 1,
                               "reason": type(exc).__name__,
+                              "audit_state": state,
                           },
                           flush=True,
                       )
                       time.sleep(15)
                       continue
-                  if response.status_code == 503 and attempt < 5:
+
+                  if response.status_code in {500, 502, 503, 504}:
+                      recovered, state = recover_committed_batch(params)
+                      if recovered is not None:
+                          print(
+                              {"batch_recovered_from_audit": True, "offset": params["offset"]},
+                              flush=True,
+                          )
+                          return recovered
+                      if response.status_code != 503 and (
+                          state.startswith("audit_unavailable")
+                          or state == "import_still_running"
+                          or state in {
+                              "success_record_missing_recovery_context",
+                              "success_record_inconsistent",
+                          }
+                      ):
+                          raise RuntimeError(
+                              "Import response was ambiguous and cannot be safely replayed: "
+                              f"HTTP {response.status_code}; {state}"
+                          )
+                      max_status_attempts = 6 if response.status_code == 503 else 3
+                      if attempt >= max_status_attempts - 1:
+                          response.raise_for_status()
                       print(
                           {
                               "api_retry": attempt + 1,
                               "status": response.status_code,
-                              "reason": "API release may still be rolling out",
+                              "audit_state": state,
                           },
                           flush=True,
                       )
-                      time.sleep(15)
+                      time.sleep(15 * (attempt + 1))
                       continue
+
                   response.raise_for_status()
                   result = response.json()
                   if not isinstance(result, dict):
@@ -464,19 +610,52 @@ jobs:
               default=0,
           )
           source_dates = {}
+          download_error_symbols = set()
+          source_date_unavailable_symbols = set()
+          latest_symbol_attempts = set()
+          # History is newest-first; stable sorting by batch offset preserves
+          # newest-first order among retries of the same batch.
           for row in imports:
-              raw_dates = summary_of(row).get("source_latest_dates")
-              if not isinstance(raw_dates, dict):
-                  continue
-              for symbol, source_date in raw_dates.items():
-                  if isinstance(symbol, str) and isinstance(source_date, str):
-                      normalized = symbol.strip().upper()
-                      if normalized and source_date:
-                          source_dates[normalized] = max(
-                              source_dates.get(normalized, ""),
-                              source_date[:10],
-                          )
-          
+              detail = summary_of(row)
+              raw_dates = detail.get("source_latest_dates")
+              raw_dates = raw_dates if isinstance(raw_dates, dict) else {}
+              raw_download_errors = detail.get("download_error_symbols")
+              raw_download_errors = (
+                  {
+                      str(symbol).strip().upper()
+                      for symbol in raw_download_errors
+                      if str(symbol).strip()
+                  }
+                  if isinstance(raw_download_errors, list)
+                  else set()
+              )
+              raw_missing_dates = detail.get("source_date_unavailable_symbols")
+              raw_missing_dates = (
+                  {
+                      str(symbol).strip().upper()
+                      for symbol in raw_missing_dates
+                      if str(symbol).strip()
+                  }
+                  if isinstance(raw_missing_dates, list)
+                  else set()
+              )
+              attempted = (
+                  {str(symbol).strip().upper() for symbol in raw_dates if str(symbol).strip()}
+                  | raw_download_errors
+                  | raw_missing_dates
+              )
+              for symbol in attempted:
+                  if symbol in latest_symbol_attempts:
+                      continue
+                  latest_symbol_attempts.add(symbol)
+                  source_date = raw_dates.get(symbol)
+                  if isinstance(source_date, str) and source_date:
+                      source_dates[symbol] = source_date[:10]
+                  else:
+                      source_date_unavailable_symbols.add(symbol)
+                  if symbol in raw_download_errors:
+                      download_error_symbols.add(symbol)
+
           current_symbols = []
           lagging_symbols = []
           future_symbols = []
@@ -494,6 +673,24 @@ jobs:
               f'{os.environ["GITHUB_SERVER_URL"]}/{repository}/actions/runs/{run_id}'
           )
           job_status = os.environ.get("JOB_STATUS", "unknown")
+          if download_error_symbols:
+              print(
+                  "::warning title=NEPSE CSV download failures::"
+                  + ", ".join(sorted(download_error_symbols)[:20]),
+                  flush=True,
+              )
+          if source_date_unavailable_symbols:
+              print(
+                  "::warning title=NEPSE source-date gaps::"
+                  + ", ".join(sorted(source_date_unavailable_symbols)[:20]),
+                  flush=True,
+              )
+          if lagging_symbols:
+              print(
+                  "::warning title=NEPSE source freshness lag::"
+                  + ", ".join(f"{symbol}:{source_date}" for symbol, source_date in sorted(lagging_symbols)[:20]),
+                  flush=True,
+              )
           lines = [
               f"# NEPSE post-market automation audit — run {run_id}",
               "",
@@ -525,7 +722,7 @@ jobs:
                   "",
                   "| Stage | Records | Successful | Failed |",
                   "|---|---:|---:|---:|",
-                  f"| Market-data import batches | {len(imports)} | {successful} | {failed} |",
+                  f"| Market-data import attempts | {len(imports)} | {successful} | {failed} |",
                   f"| Full-universe scan | {len(scans)} | {scan_success} | {scan_failed} |",
                   "",
               ])
@@ -537,12 +734,25 @@ jobs:
                       f"- Latest NEPSE index session: **{latest_index_date}**",
                       f"- Catalogue symbols: **{catalogue_count or 'unavailable'}**",
                       f"- Symbols with a source date: **{len(source_dates)}**",
-                      f"- Symbols without a source date: **{max(catalogue_count - len(source_dates), 0) if catalogue_count else 'unavailable'}**",
+                          f"- Symbols without a source date: **{max(catalogue_count - len(source_dates), 0) if catalogue_count else 'unavailable'}**",
+                      f"- Confirmed CSV download failures: **{len(download_error_symbols)}**",
+                      f"- Source dates unavailable: **{len(source_date_unavailable_symbols)}**",
                       f"- Current at index session: **{len(current_symbols)}**",
                       f"- Behind index session: **{len(lagging_symbols)}**",
                       f"- Later than index session: **{len(future_symbols)}**",
                       "",
                   ])
+                  if download_error_symbols:
+                      lines.extend([
+                          "**CSV download failures:** " + ", ".join(sorted(download_error_symbols)[:50]),
+                          "",
+                      ])
+                  if source_date_unavailable_symbols:
+                      lines.extend([
+                          "**Source date unavailable:** "
+                          + ", ".join(sorted(source_date_unavailable_symbols)[:50]),
+                          "",
+                      ])
                   if lagging_symbols:
                       lines.extend([
                           "| Lagging symbol | Latest source date |",
