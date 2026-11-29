@@ -1029,9 +1029,16 @@ def _historical_event_study(
     volumes = np.asarray([float(row.volume or 0) for row in rows], dtype=float)
     horizons = (5, 10, 20)
     outcomes: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
+    gross_outcomes: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
+    entry_fees: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
+    exit_fees: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
+    total_fees: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
+    fee_drags: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
     benchmark_outcomes: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
     excess_outcomes: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
     sell_following: dict[str, list[float]] = {str(horizon): [] for horizon in horizons}
+    unsupported_fee_schedule_events = 0
+    reference_size_rejections = 0
     benchmark_by_date = {row.date: row for row in benchmark_rows or []}
     trigger_dates: list[str] = []
     sell_trigger_dates: list[str] = []
@@ -1042,19 +1049,44 @@ def _historical_event_study(
             continue
         if not _buy_trigger_at(index, closes, highs, volumes):
             continue
-        last_buy_event = index
         entry_open = rows[index + 1].open
         if entry_open is None or float(entry_open) <= 0:
             continue
-        trigger_dates.append(rows[index].date.isoformat())
-        entry_fill = float(entry_open) * (1.0 + SLIPPAGE_BPS / 10_000.0)
+        entry_date = rows[index + 1].date
+        event_results: dict[str, dict[str, Any]] = {}
+        event_rejected = False
         for horizon in horizons:
-            exit_close = float(rows[index + horizon].close)
-            exit_fill = exit_close * (1.0 - SLIPPAGE_BPS / 10_000.0)
-            gross_return = exit_fill / entry_fill - 1.0
-            net_return = (1.0 + gross_return) * ((1.0 - TRADING_COST_RATE) ** 2) - 1.0
-            outcomes[str(horizon)].append(net_return)
-            benchmark_entry = benchmark_by_date.get(rows[index + 1].date)
+            try:
+                event_result = _net_buy_event_return(
+                    entry_open,
+                    rows[index + horizon].close,
+                    entry_date,
+                    rows[index + horizon].date,
+                )
+            except ValueError:
+                unsupported_fee_schedule_events += 1
+                event_rejected = True
+                break
+            if event_result is None:
+                reference_size_rejections += 1
+                event_rejected = True
+                break
+            event_results[str(horizon)] = event_result
+        if event_rejected:
+            continue
+
+        last_buy_event = index
+        trigger_dates.append(rows[index].date.isoformat())
+        benchmark_entry = benchmark_by_date.get(entry_date)
+        for horizon in horizons:
+            key = str(horizon)
+            event_result = event_results[key]
+            outcomes[key].append(float(event_result["net_return"]))
+            gross_outcomes[key].append(float(event_result["gross_return"]))
+            entry_fees[key].append(float(event_result["entry_fee_npr"]))
+            exit_fees[key].append(float(event_result["exit_fee_npr"]))
+            total_fees[key].append(float(event_result["total_fee_npr"]))
+            fee_drags[key].append(float(event_result["fee_drag_pct"]))
             benchmark_exit = benchmark_by_date.get(rows[index + horizon].date)
             if (
                 benchmark_entry is not None
@@ -1062,9 +1094,13 @@ def _historical_event_study(
                 and benchmark_entry.open > 0
                 and benchmark_exit is not None
             ):
-                benchmark_return = float(benchmark_exit.close) / float(benchmark_entry.open) - 1.0
-                benchmark_outcomes[str(horizon)].append(benchmark_return)
-                excess_outcomes[str(horizon)].append(net_return - benchmark_return)
+                benchmark_return = (
+                    float(benchmark_exit.close) / float(benchmark_entry.open) - 1.0
+                )
+                benchmark_outcomes[key].append(benchmark_return)
+                excess_outcomes[key].append(
+                    float(event_result["net_return"]) - benchmark_return
+                )
 
     for index in range(21, len(rows) - max(horizons) - 1):
         if index - last_sell_event < max(horizons):
@@ -1091,6 +1127,26 @@ def _historical_event_study(
             ),
             "mean_net_return": float(statistics.mean(values)) if values else None,
             "median_net_return": float(statistics.median(values)) if values else None,
+            "mean_gross_return": (
+                float(statistics.mean(gross_outcomes[horizon_key]))
+                if gross_outcomes[horizon_key] else None
+            ),
+            "mean_entry_fee_npr": (
+                float(statistics.mean(entry_fees[horizon_key]))
+                if entry_fees[horizon_key] else None
+            ),
+            "mean_exit_fee_npr": (
+                float(statistics.mean(exit_fees[horizon_key]))
+                if exit_fees[horizon_key] else None
+            ),
+            "mean_total_fee_npr": (
+                float(statistics.mean(total_fees[horizon_key]))
+                if total_fees[horizon_key] else None
+            ),
+            "mean_fee_drag_pct": (
+                float(statistics.mean(fee_drags[horizon_key]))
+                if fee_drags[horizon_key] else None
+            ),
             "best_net_return": max(values) if values else None,
             "worst_net_return": min(values) if values else None,
             "nepse_benchmark_sample_count": len(benchmark_values),
@@ -1124,8 +1180,18 @@ def _historical_event_study(
         "first_sell_trigger_date": sell_trigger_dates[0] if sell_trigger_dates else None,
         "last_sell_trigger_date": sell_trigger_dates[-1] if sell_trigger_dates else None,
         "assumptions": {
-            "one_way_commission_rate": TRADING_COST_RATE,
+            "transaction_cost_model": "nepal_equity_costs_v1",
+            "reference_trade_notional_npr": float(
+                VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR
+            ),
             "slippage_bps_per_side": SLIPPAGE_BPS,
+            "capital_gains_tax_included": False,
+            "unsupported_fee_schedule_events": unsupported_fee_schedule_events,
+            "reference_size_rejections": reference_size_rejections,
+            "fees": (
+                "Effective-dated broker commission, 0.015% SEBON share fee and "
+                "DP transfer charge on both BUY and SELL transfers."
+            ),
             "corporate_action_adjusted": False,
             "benchmark": "NEPSE Index; context only, not a tradable security",
         },
