@@ -954,6 +954,14 @@ def page_research() -> None:
                 "Test folds",
                 wf_result.get("fold_count", 0),
             )
+            fee_basis = wf_result.get("methodology", {}).get("buy_costs", {})
+            st.caption(
+                "Cost basis: "
+                f"{fee_basis.get('model_version', 'unavailable')} · "
+                f"reference notional NPR {fee_basis.get('reference_trade_notional_npr', 'n/a')} · "
+                f"slippage {fee_basis.get('slippage_bps_per_side', 'n/a')} bps per side · "
+                "CGT excluded"
+            )
             wf_rows = []
             for item in wf_result.get("results", []):
                 twenty = item.get("horizons", {}).get("20", {})
@@ -965,7 +973,10 @@ def page_research() -> None:
                         "Status": item.get("validation_status"),
                         "20D BUY samples": twenty.get("buy_samples"),
                         "20D win rate (%)": twenty.get("buy_win_rate_pct"),
+                        "20D mean gross return (%)": twenty.get("buy_mean_gross_return_pct"),
                         "20D mean net return (%)": twenty.get("buy_mean_net_return_pct"),
+                        "20D round-trip fees (NPR)": twenty.get("buy_mean_total_fee_npr"),
+                        "20D fee drag (%)": twenty.get("buy_mean_fee_drag_pct"),
                         "20D excess vs NEPSE (%)": twenty.get("mean_excess_vs_nepse_pct"),
                         "Positive-excess folds": (
                             f"{item.get('positive_excess_folds_20d', 0)}/"
@@ -1022,7 +1033,10 @@ def page_research() -> None:
                                 "Test sessions": fold_item.get("test_signal_sessions"),
                                 "BUY samples": fold20.get("buy_samples"),
                                 "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                "Mean gross return (%)": fold20.get("buy_mean_gross_return_pct"),
                                 "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                "Mean round-trip fees (NPR)": fold20.get("buy_mean_total_fee_npr"),
+                                "Fee drag (%)": fold20.get("buy_mean_fee_drag_pct"),
                                 "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
                             }
                         )
