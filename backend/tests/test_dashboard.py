@@ -9,6 +9,7 @@ import pytest
 
 from dashboard.forward_performance import (
     build_forward_performance_rows,
+    build_pipeline_health_summary,
     build_signal_ledger_rows,
 )
 from dashboard.freshness import summarize_snapshot_freshness
@@ -603,3 +604,82 @@ class TestForwardPerformanceFormatting:
         assert rows[0]["Price-gap review"] == "2026-11-20: -25.50%"
         assert rows[1]["1-session test (%)"] == -3.0
         assert rows[1]["5-session status"] == "not_recorded"
+
+
+
+class TestPipelineHealthFormatting:
+    """Tests for the AI scan page's production readiness summary."""
+
+    def test_pipeline_summary_includes_data_coverage_scan_and_import_health(self) -> None:
+        overview = {
+            "as_of": "2026-11-29",
+            "market_data": {
+                "active_ordinary_shares": 281,
+                "shares_with_latest_session": 279,
+                "latest_session_coverage_pct": 99.29,
+                "latest_price_date": "2026-11-27",
+                "latest_session_gaps": [
+                    {"symbol": "NLO", "last_price_date": "2026-09-30"},
+                    {"symbol": "BNL", "last_price_date": "2026-11-23"},
+                ],
+            },
+            "nepse_index": {"latest_date": "2026-11-27"},
+            "signals": {
+                "snapshot_count": 520,
+                "buy_trigger_count": 1,
+                "sell_trigger_count": 16,
+            },
+            "automation": {
+                "latest_run": {
+                    "job_type": "signal_scan",
+                    "status": "success",
+                    "scan_coverage_pct": 100,
+                    "snapshot_coverage_pct": 100,
+                    "analysis_failure_count": 0,
+                }
+            },
+            "source_diagnostics": {
+                "status": "complete",
+                "import_complete": True,
+                "batch_count": 29,
+                "successful_batches": 29,
+                "failed_batches": 0,
+                "status_counts": {"current": 279, "source_has_no_row_for_latest_market_session": 2},
+            },
+        }
+
+        summary = build_pipeline_health_summary(overview)
+
+        assert summary["active_ordinary_shares"] == 281
+        assert summary["shares_with_latest_session"] == 279
+        assert summary["latest_session_coverage_pct"] == 99.29
+        assert summary["latest_price_date"] == "2026-11-27"
+        assert summary["latest_index_date"] == "2026-11-27"
+        assert summary["signal_snapshot_count"] == 520
+        assert summary["buy_trigger_count"] == 1
+        assert summary["sell_trigger_count"] == 16
+        assert summary["source_import_complete"] is True
+        assert summary["successful_import_batches"] == 29
+        assert summary["latest_scan_coverage_pct"] == 100.0
+        assert summary["latest_scan_snapshot_coverage_pct"] == 100.0
+        assert summary["latest_scan_failure_count"] == 0
+        assert [row["symbol"] for row in summary["latest_session_gaps"]] == ["NLO", "BNL"]
+
+    def test_pipeline_summary_handles_missing_and_non_finite_data(self) -> None:
+        summary = build_pipeline_health_summary(
+            {
+                "market_data": {"latest_session_coverage_pct": float("nan")},
+                "automation": {
+                    "latest_run": {
+                        "job_type": "market_data_import",
+                        "scan_coverage_pct": 100,
+                    }
+                },
+            }
+        )
+
+        assert summary["active_ordinary_shares"] == 0
+        assert summary["latest_session_coverage_pct"] is None
+        assert summary["source_import_status"] == "unavailable"
+        assert summary["latest_scan_coverage_pct"] is None
+        assert summary["latest_session_gaps"] == []
