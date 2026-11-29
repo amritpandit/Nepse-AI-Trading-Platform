@@ -754,6 +754,7 @@ def page_research() -> None:
                     "Run ID": item.get("run_id"),
                     "Started": item.get("started_at"),
                     "Status": item.get("status"),
+                    "Method": item.get("validation_method", "chronological_holdout"),
                     "Sector": item.get("sector_filter") or "All sectors",
                     "Symbols": item.get("symbols_analyzed"),
                     "Rank eligible": item.get("rank_eligible_symbols"),
@@ -818,6 +819,33 @@ def page_research() -> None:
                             name=f"saved_validation_run_{selected_run_id}",
                             height=460,
                         )
+                        saved_method = saved_detail.get("validation_method")
+                        if saved_method == "expanding_walk_forward_fixed_rule":
+                            saved_fold_rows = []
+                            for item in saved_result.get("results", []):
+                                for fold_item in item.get("folds", []):
+                                    fold20 = fold_item.get("horizons", {}).get("20", {})
+                                    saved_fold_rows.append(
+                                        {
+                                            "Symbol": item.get("symbol"),
+                                            "Fold": fold_item.get("fold"),
+                                            "Status": fold_item.get("status"),
+                                            "Test start": fold_item.get("test_start_date"),
+                                            "Test end": fold_item.get("test_end_date"),
+                                            "BUY samples": fold20.get("buy_samples"),
+                                            "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                            "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                            "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
+                                        }
+                                    )
+                            if saved_fold_rows:
+                                st.subheader("Saved walk-forward fold results")
+                                render_table(
+                                    pd.DataFrame(saved_fold_rows),
+                                    key="research_validation_saved_folds",
+                                    name=f"saved_walk_forward_folds_{selected_run_id}",
+                                    height=420,
+                                )
                     else:
                         st.info(
                             saved_detail.get("error_message")
