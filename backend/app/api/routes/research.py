@@ -1386,9 +1386,35 @@ def _source_catalogue_diagnostics(db: Session) -> dict[str, Any]:
                 }
             )
 
-    successful_batches = sum(1 for run in workflow_runs if run.status == "success")
-    failed_batches = sum(1 for run in workflow_runs if run.status == "failed")
-    all_batches_succeeded = bool(workflow_runs) and successful_batches == len(workflow_runs)
+    latest_attempt_by_offset: dict[int, AutomationRun] = {}
+    unscoped_attempts: list[AutomationRun] = []
+    for run in workflow_runs:
+        if run.batch_offset is None:
+            unscoped_attempts.append(run)
+            continue
+        previous = latest_attempt_by_offset.get(run.batch_offset)
+        if previous is None or (
+            run.started_at,
+            run.id,
+        ) > (
+            previous.started_at,
+            previous.id,
+        ):
+            latest_attempt_by_offset[run.batch_offset] = run
+    effective_batch_runs = [
+        *latest_attempt_by_offset.values(),
+        *unscoped_attempts,
+    ]
+    successful_batches = sum(
+        1 for run in effective_batch_runs if run.status == "success"
+    )
+    failed_batches = sum(
+        1 for run in effective_batch_runs if run.status == "failed"
+    )
+    all_batches_succeeded = (
+        bool(effective_batch_runs)
+        and successful_batches == len(effective_batch_runs)
+    )
     blocking_statuses = {
         "download_failed",
         "not_attempted",
@@ -1413,7 +1439,8 @@ def _source_catalogue_diagnostics(db: Session) -> dict[str, Any]:
         "latest_import_started_at": (
             latest_import.started_at.isoformat() if latest_import.started_at else None
         ),
-        "batch_count": len(workflow_runs),
+        "batch_count": len(effective_batch_runs),
+        "import_attempt_count": len(workflow_runs),
         "successful_batches": successful_batches,
         "failed_batches": failed_batches,
         "import_complete": import_complete,
