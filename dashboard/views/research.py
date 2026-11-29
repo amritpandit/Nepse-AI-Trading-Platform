@@ -754,6 +754,7 @@ def page_research() -> None:
                     "Run ID": item.get("run_id"),
                     "Started": item.get("started_at"),
                     "Status": item.get("status"),
+                    "Method": item.get("validation_method", "chronological_holdout"),
                     "Sector": item.get("sector_filter") or "All sectors",
                     "Symbols": item.get("symbols_analyzed"),
                     "Rank eligible": item.get("rank_eligible_symbols"),
@@ -818,6 +819,33 @@ def page_research() -> None:
                             name=f"saved_validation_run_{selected_run_id}",
                             height=460,
                         )
+                        saved_method = saved_detail.get("validation_method")
+                        if saved_method == "expanding_walk_forward_fixed_rule":
+                            saved_fold_rows = []
+                            for item in saved_result.get("results", []):
+                                for fold_item in item.get("folds", []):
+                                    fold20 = fold_item.get("horizons", {}).get("20", {})
+                                    saved_fold_rows.append(
+                                        {
+                                            "Symbol": item.get("symbol"),
+                                            "Fold": fold_item.get("fold"),
+                                            "Status": fold_item.get("status"),
+                                            "Test start": fold_item.get("test_start_date"),
+                                            "Test end": fold_item.get("test_end_date"),
+                                            "BUY samples": fold20.get("buy_samples"),
+                                            "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                            "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                            "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
+                                        }
+                                    )
+                            if saved_fold_rows:
+                                st.subheader("Saved walk-forward fold results")
+                                render_table(
+                                    pd.DataFrame(saved_fold_rows),
+                                    key="research_validation_saved_folds",
+                                    name=f"saved_walk_forward_folds_{selected_run_id}",
+                                    height=420,
+                                )
                     else:
                         st.info(
                             saved_detail.get("error_message")
@@ -825,6 +853,199 @@ def page_research() -> None:
                         )
         else:
             st.caption("No saved validation runs loaded. Use the history button to retrieve your records.")
+
+        st.divider()
+        st.subheader("Expanding multi-fold walk-forward validation")
+        st.caption(
+            "The canonical score weights remain frozen. The test dates are split into "
+            "3–5 sequential, non-overlapping out-of-sample folds; each later fold has an "
+            "expanding information history. This is a rules-based walk-forward evaluation, "
+            "not a trained ML model or a portfolio simulation."
+        )
+        wf_col1, wf_col2, wf_col3 = st.columns(3)
+        with wf_col1:
+            wf_limit = st.slider(
+                "Symbols per validation run",
+                min_value=5,
+                max_value=50,
+                value=20,
+                step=5,
+                key="research_wf_limit",
+            )
+            wf_folds = st.selectbox(
+                "Sequential test folds",
+                options=[3, 4, 5],
+                index=0,
+                key="research_wf_folds",
+            )
+        with wf_col2:
+            wf_offset = st.slider(
+                "Start offset in sorted symbol list",
+                min_value=0,
+                max_value=500,
+                value=0,
+                step=5,
+                key="research_wf_offset",
+            )
+            wf_min_samples = st.slider(
+                "Minimum 20-session BUY samples",
+                min_value=1,
+                max_value=20,
+                value=5,
+                key="research_wf_min_samples",
+            )
+        with wf_col3:
+            wf_initial_fraction = st.slider(
+                "Initial history fraction",
+                min_value=0.40,
+                max_value=0.70,
+                value=0.50,
+                step=0.05,
+                key="research_wf_initial_fraction",
+            )
+            wf_sector = st.text_input(
+                "Optional exact sector filter",
+                value="",
+                key="research_wf_sector",
+            ).strip()
+        if st.button(
+            "Run & Save Expanding Walk-Forward Validation",
+            key="research_wf_run",
+            type="primary",
+        ):
+            wf_params: dict[str, str | int | float] = {
+                "limit": int(wf_limit),
+                "offset": int(wf_offset),
+                "min_samples": int(wf_min_samples),
+                "folds": int(wf_folds),
+                "initial_train_fraction": float(wf_initial_fraction),
+            }
+            if wf_sector:
+                wf_params["sector"] = wf_sector
+            saved_wf_run = _post_json(
+                "/research/validation/universe/walk-forward/runs",
+                params=wf_params,
+            )
+            if saved_wf_run:
+                st.session_state["research_wf_result"] = saved_wf_run
+
+        wf_saved = st.session_state.get("research_wf_result")
+        if isinstance(wf_saved, dict) and isinstance(wf_saved.get("result"), dict):
+            wf_result = wf_saved["result"]
+            st.caption(
+                f"Saved validation run #{wf_saved.get('run_id')} · "
+                f"Status: {str(wf_saved.get('status', 'unknown')).upper()} · "
+                f"Method: {wf_result.get('validation_method', 'unavailable')}"
+            )
+            wf_metric_cols = st.columns(4)
+            wf_metric_cols[0].metric(
+                "Eligible shares in cohort",
+                wf_result.get("eligible_symbols_in_cohort", 0),
+            )
+            wf_metric_cols[1].metric(
+                "Symbols analyzed",
+                wf_result.get("symbols_analyzed", 0),
+            )
+            wf_metric_cols[2].metric(
+                "Rank-eligible symbols",
+                wf_result.get("rank_eligible_symbols", 0),
+            )
+            wf_metric_cols[3].metric(
+                "Test folds",
+                wf_result.get("fold_count", 0),
+            )
+            wf_rows = []
+            for item in wf_result.get("results", []):
+                twenty = item.get("horizons", {}).get("20", {})
+                wf_rows.append(
+                    {
+                        "Rank": item.get("rank"),
+                        "Symbol": item.get("symbol"),
+                        "Sector": item.get("sector"),
+                        "Status": item.get("validation_status"),
+                        "20D BUY samples": twenty.get("buy_samples"),
+                        "20D win rate (%)": twenty.get("buy_win_rate_pct"),
+                        "20D mean net return (%)": twenty.get("buy_mean_net_return_pct"),
+                        "20D excess vs NEPSE (%)": twenty.get("mean_excess_vs_nepse_pct"),
+                        "Positive-excess folds": (
+                            f"{item.get('positive_excess_folds_20d', 0)}/"
+                            f"{item.get('folds_with_20d_samples', 0)}"
+                        ),
+                        "Evidence": item.get("walk_forward_evidence"),
+                        "Rank eligible": item.get("rank_eligible"),
+                    }
+                )
+            if wf_rows:
+                wf_frame = pd.DataFrame(wf_rows)
+                render_table(
+                    wf_frame,
+                    key="research_walk_forward_summary",
+                    name=f"walk_forward_run_{wf_saved.get('run_id')}",
+                    height=480,
+                )
+                st.download_button(
+                    "Download walk-forward stock summary CSV",
+                    data=wf_frame.to_csv(index=False).encode("utf-8"),
+                    file_name=f"nepse_walk_forward_run_{wf_saved.get('run_id')}.csv",
+                    mime="text/csv",
+                    key="research_wf_summary_csv",
+                )
+
+                symbol_options = [
+                    item.get("symbol")
+                    for item in wf_result.get("results", [])
+                    if item.get("folds")
+                ]
+                if symbol_options:
+                    selected_wf_symbol = st.selectbox(
+                        "Inspect chronological folds for a symbol",
+                        options=symbol_options,
+                        key="research_wf_detail_symbol",
+                    )
+                    selected_wf_item = next(
+                        (
+                            item for item in wf_result.get("results", [])
+                            if item.get("symbol") == selected_wf_symbol
+                        ),
+                        {},
+                    )
+                    fold_display = []
+                    for fold_item in selected_wf_item.get("folds", []):
+                        fold20 = fold_item.get("horizons", {}).get("20", {})
+                        fold_display.append(
+                            {
+                                "Fold": fold_item.get("fold"),
+                                "Status": fold_item.get("status"),
+                                "Training history end": fold_item.get("initial_history_end"),
+                                "Test start": fold_item.get("test_start_date"),
+                                "Test end": fold_item.get("test_end_date"),
+                                "Test sessions": fold_item.get("test_signal_sessions"),
+                                "BUY samples": fold20.get("buy_samples"),
+                                "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
+                            }
+                        )
+                    if fold_display:
+                        st.subheader(f"{selected_wf_symbol}: fold-by-fold results")
+                        render_table(
+                            pd.DataFrame(fold_display),
+                            key="research_walk_forward_folds",
+                            name=f"{selected_wf_symbol}_walk_forward_folds",
+                            height=260,
+                        )
+                st.warning(
+                    "Interpretation: rankings require adequate BUY and matched-NEPSE samples "
+                    "in at least two distinct folds. A positive historical result is not a "
+                    "profit guarantee. The evaluation does not yet control delisted-stock "
+                    "survivorship bias or use corporate-action-adjusted prices, and is not "
+                    "a simultaneous, capital-constrained portfolio backtest."
+                )
+            else:
+                st.info(
+                    "No symbols were eligible for this cohort. Increase the available "
+                    "historical range or use a smaller fold count."
+                )
 
     with tab_history:
         st.subheader("Saved daily stock signals")

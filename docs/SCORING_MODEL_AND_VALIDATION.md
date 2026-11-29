@@ -70,10 +70,13 @@ economic return.
 
 ## 4. What is and is not validated
 
-The code includes a chronological 70/30 holdout evaluation for the full
-score-model rule set, with per-date feature history, next-session-open entries
-and fixed 5/10/20-session outcome horizons. The separate 20-session breakout
-event study is not a validation of the full composite scoring model.
+The code includes both a single chronological 70/30 holdout and an
+expanding multi-fold walk-forward evaluation for the frozen score-model rule
+set. The walk-forward evaluator uses sequential, non-overlapping test windows,
+per-date feature history, next-session-open entries and fixed 5/10/20-session
+outcome horizons. It does not fit or retune weights on test folds. The separate
+20-session breakout event study is not a validation of the full composite
+scoring model.
 
 As of this snapshot, the Neon database has no persisted rows in `backtests`,
 `models` or `trades`. No portfolio-wide historical validation,

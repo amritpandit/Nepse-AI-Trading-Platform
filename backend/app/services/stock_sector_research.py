@@ -1105,17 +1105,24 @@ def _historical_score_validation(
     rows: list[Price],
     benchmark_rows: list[NEPSEIndex],
     sector_histories: list[list[Price]],
+    *,
+    evaluation_start_index: int | None = None,
+    cooldown_buy_index: int | None = None,
+    cooldown_sell_index: int | None = None,
+    point_in_time_discontinuity: bool = False,
+    include_raw_returns: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate fixed score weights on a chronological 30% holdout.
+    """Evaluate frozen score weights over a point-in-time chronological window.
 
     Every historical score uses only bars available through that signal date.
     Entries occur at the next recorded session's open. The NEPSE Index is only
     a benchmark; sector strength is a same-date cross-sectional median.
     """
+
     if len(rows) < 250:
         return {
             "status": "insufficient_history",
-            "reason": "At least 250 clean stock sessions are required for a 70/30 holdout",
+            "reason": "At least 250 observations are required for indicator warm-up and evaluation",
             "scoring_model_version": "sector-stock-score-v1",
         }
     if not benchmark_rows:
@@ -1125,8 +1132,18 @@ def _historical_score_validation(
             "scoring_model_version": "sector-stock-score-v1",
         }
 
-    split_index = max(200, int(len(rows) * 0.70))
     horizons = (5, 10, 20)
+    split_index = (
+        evaluation_start_index
+        if evaluation_start_index is not None
+        else max(200, int(len(rows) * 0.70))
+    )
+    if split_index < 200 or split_index >= len(rows) - max(horizons) - 1:
+        return {
+            "status": "insufficient_test_window",
+            "reason": "The chronological evaluation window is too short after indicator warm-up",
+            "scoring_model_version": "sector-stock-score-v1",
+        }
     buy_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     benchmark_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     excess_results: dict[str, list[float]] = {str(h): [] for h in horizons}
@@ -1175,93 +1192,111 @@ def _historical_score_validation(
     }
     benchmark_by_date = {row.date: row for row in benchmark_rows}
 
-    last_buy_index = split_index - max(horizons)
-    last_sell_index = split_index - max(horizons)
+    last_buy_index = max(
+        split_index - max(horizons),
+        cooldown_buy_index if cooldown_buy_index is not None else split_index - max(horizons),
+    )
+    last_sell_index = max(
+        split_index - max(horizons),
+        cooldown_sell_index if cooldown_sell_index is not None else split_index - max(horizons),
+    )
+    buy_trigger_indices: list[int] = []
+    sell_trigger_indices: list[int] = []
     for index in range(split_index, len(rows) - max(horizons) - 1):
-        if index - last_buy_index >= max(horizons):
-            prefix = rows[: index + 1]
-            indicators = _indicator_snapshot(prefix)
-            smc = _smc_snapshot(prefix)
-            market = _market_context_at_date(benchmark_rows, rows[index].date)
-            sector: dict[str, Any] | None = None
-            sector_relative_strength: dict[str, float] = {}
-            for horizon in (20, 60, 120):
-                sector_return = sector_medians_by_horizon[horizon].get(
-                    rows[index].date
+        prefix = rows[: index + 1]
+        if point_in_time_discontinuity:
+            # A later corporate-action-like jump must not rewrite an earlier test date.
+            prefix, _ = _clean_after_latest_discontinuity(prefix)
+            if len(prefix) < 200:
+                continue
+        indicators = _indicator_snapshot(prefix)
+        smc = _smc_snapshot(prefix)
+        market = _market_context_at_date(benchmark_rows, rows[index].date)
+        sector: dict[str, Any] | None = None
+        sector_relative_strength: dict[str, float] = {}
+        for horizon in (20, 60, 120):
+            sector_return = sector_medians_by_horizon[horizon].get(rows[index].date)
+            market_return = market.get(f"return_{horizon}d")
+            if sector_return is not None and market_return is not None:
+                sector_relative_strength[f"relative_strength_vs_nepse_{horizon}d"] = (
+                    sector_return - float(market_return)
                 )
-                market_return = market.get(f"return_{horizon}d")
-                if sector_return is not None and market_return is not None:
-                    sector_relative_strength[f"relative_strength_vs_nepse_{horizon}d"] = (
-                        sector_return - float(market_return)
-                    )
-            if sector_relative_strength:
-                sector = sector_relative_strength
-            score = _score_signal(indicators, smc, market, sector)
-            buy_score = int(score["buy_score"])
-            sell_score = int(score["sell_score"])
-            margin = int(score["score_margin"])
-            sector_relative_20d = (
-                sector.get("relative_strength_vs_nepse_20d")
-                if sector is not None
-                else None
-            )
-            buy_gates = (
-                market.get("regime") in ("bullish", "sideways")
-                and sector_relative_20d is not None
-                and float(sector_relative_20d) >= 0
-                and indicators.get("sma_50") is not None
-                and indicators["close"] > indicators["sma_50"]
-            )
-            if buy_score >= 65 and margin >= 25 and buy_gates:
-                entry_open = rows[index + 1].open
-                if entry_open is not None and float(entry_open) > 0:
-                    last_buy_index = index
-                    buy_dates.append(rows[index].date.isoformat())
-                    entry_fill = float(entry_open) * (1.0 + SLIPPAGE_BPS / 10_000.0)
-                    benchmark_entry = benchmark_by_date.get(rows[index + 1].date)
-                    for horizon in horizons:
-                        exit_close = float(rows[index + horizon].close)
-                        exit_fill = exit_close * (1.0 - SLIPPAGE_BPS / 10_000.0)
-                        gross = exit_fill / entry_fill - 1.0
-                        net = (1.0 + gross) * ((1.0 - TRADING_COST_RATE) ** 2) - 1.0
-                        buy_results[str(horizon)].append(net)
-                        benchmark_exit = benchmark_by_date.get(rows[index + horizon].date)
-                        if (
-                            benchmark_entry is not None
-                            and benchmark_entry.open is not None
-                            and benchmark_entry.open > 0
-                            and benchmark_exit is not None
-                        ):
-                            benchmark_return = (
-                                float(benchmark_exit.close) / float(benchmark_entry.open) - 1.0
-                            )
-                            benchmark_results[str(horizon)].append(benchmark_return)
-                            excess_results[str(horizon)].append(net - benchmark_return)
+        if sector_relative_strength:
+            sector = sector_relative_strength
+        score = _score_signal(indicators, smc, market, sector)
+        buy_score = int(score["buy_score"])
+        sell_score = int(score["sell_score"])
+        margin = int(score["score_margin"])
 
-            sell_price_confirmation = bool(
-                indicators.get("breakdown_20d")
-                or (
-                    indicators.get("sma_20") is not None
-                    and indicators["close"] < indicators["sma_20"]
-                    and indicators.get("volume_ratio_20d") is not None
-                    and indicators["volume_ratio_20d"] >= 1.2
-                )
-            )
-            if (
-                index - last_sell_index >= max(horizons)
-                and sell_score >= 65
-                and -margin >= 25
-                and sell_price_confirmation
-            ):
-                entry_open = rows[index + 1].open
-                if entry_open is not None and float(entry_open) > 0:
-                    last_sell_index = index
-                    sell_dates.append(rows[index].date.isoformat())
-                    for horizon in horizons:
-                        exit_close = float(rows[index + horizon].close)
-                        sell_following[str(horizon)].append(
-                            exit_close / float(entry_open) - 1.0
+        sector_relative_20d = (
+            sector.get("relative_strength_vs_nepse_20d")
+            if sector is not None
+            else None
+        )
+        buy_gates = (
+            market.get("regime") in ("bullish", "sideways")
+            and sector_relative_20d is not None
+            and float(sector_relative_20d) >= 0
+            and indicators.get("sma_50") is not None
+            and indicators["close"] > indicators["sma_50"]
+        )
+        if (
+            index - last_buy_index >= max(horizons)
+            and buy_score >= 65
+            and margin >= 25
+            and buy_gates
+        ):
+            entry_open = rows[index + 1].open
+            if entry_open is not None and float(entry_open) > 0:
+                last_buy_index = index
+                buy_trigger_indices.append(index)
+                buy_dates.append(rows[index].date.isoformat())
+                entry_fill = float(entry_open) * (1.0 + SLIPPAGE_BPS / 10_000.0)
+                benchmark_entry = benchmark_by_date.get(rows[index + 1].date)
+                for horizon in horizons:
+                    exit_close = float(rows[index + horizon].close)
+                    exit_fill = exit_close * (1.0 - SLIPPAGE_BPS / 10_000.0)
+                    gross = exit_fill / entry_fill - 1.0
+                    net = (1.0 + gross) * ((1.0 - TRADING_COST_RATE) ** 2) - 1.0
+                    buy_results[str(horizon)].append(net)
+                    benchmark_exit = benchmark_by_date.get(rows[index + horizon].date)
+                    if (
+                        benchmark_entry is not None
+                        and benchmark_entry.open is not None
+                        and benchmark_entry.open > 0
+                        and benchmark_exit is not None
+                    ):
+                        benchmark_return = (
+                            float(benchmark_exit.close) / float(benchmark_entry.open) - 1.0
                         )
+                        benchmark_results[str(horizon)].append(benchmark_return)
+                        excess_results[str(horizon)].append(net - benchmark_return)
+
+        sell_price_confirmation = bool(
+            indicators.get("breakdown_20d")
+            or (
+                indicators.get("sma_20") is not None
+                and indicators["close"] < indicators["sma_20"]
+                and indicators.get("volume_ratio_20d") is not None
+                and indicators["volume_ratio_20d"] >= 1.2
+            )
+        )
+        if (
+            index - last_sell_index >= max(horizons)
+            and sell_score >= 65
+            and -margin >= 25
+            and sell_price_confirmation
+        ):
+            entry_open = rows[index + 1].open
+            if entry_open is not None and float(entry_open) > 0:
+                last_sell_index = index
+                sell_trigger_indices.append(index)
+                sell_dates.append(rows[index].date.isoformat())
+                for horizon in horizons:
+                    exit_close = float(rows[index + horizon].close)
+                    sell_following[str(horizon)].append(
+                        exit_close / float(entry_open) - 1.0
+                    )
 
     results: dict[str, Any] = {}
     for horizon in horizons:
@@ -1329,6 +1364,20 @@ def _historical_score_validation(
         "warning": (
             "Research holdout only, not live profitability proof. It assumes the source's raw "
             "prices; corporate-action adjustment and survivorship-bias controls remain required."
+        ),
+        **(
+            {
+                "sample_returns": {
+                    "buy_net": buy_results,
+                    "benchmark": benchmark_results,
+                    "excess": excess_results,
+                    "sell_following": sell_following,
+                },
+                "buy_trigger_indices": buy_trigger_indices,
+                "sell_trigger_indices": sell_trigger_indices,
+            }
+            if include_raw_returns
+            else {}
         ),
     }
 
