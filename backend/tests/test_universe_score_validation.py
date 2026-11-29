@@ -106,6 +106,11 @@ def test_universe_validation_returns_chronological_holdout_results(
     assert result["clean_history_bars"] == 320
     assert set(result["horizons"]) == {"5", "10", "20"}
     assert isinstance(result["horizons"]["20"]["buy_samples"], int)
+    assert "buy_mean_gross_return_pct" in result["horizons"]["20"]
+    assert "buy_mean_entry_fee_npr" in result["horizons"]["20"]
+    assert "buy_mean_exit_fee_npr" in result["horizons"]["20"]
+    assert "buy_mean_total_fee_npr" in result["horizons"]["20"]
+    assert "buy_mean_fee_drag_pct" in result["horizons"]["20"]
     assert result["rank_eligible"] is (
         result["horizons"]["20"]["buy_samples"] >= 1
         and result["horizons"]["20"]["nepse_benchmark_samples"] >= 1
