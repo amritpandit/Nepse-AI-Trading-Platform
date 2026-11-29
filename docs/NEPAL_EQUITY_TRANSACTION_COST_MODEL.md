@@ -2,7 +2,7 @@
 
 ## Scope
 
-The scalar, event-driven strategy backtest uses `nepse_equity_costs_v1` by default. It applies an effective-dated share-broker commission schedule, the SEBON share transaction fee, the DP securities-transfer charge and the user-configured execution slippage to each executed fill.
+The scalar, event-driven strategy backtest and historical stock-score event studies use `nepse_equity_costs_v1`. The backtest applies the effective-dated share-broker commission schedule, the SEBON share transaction fee, the DP securities-transfer charge and configured execution slippage to each executed fill. Historical event studies apply those dated charges to a fixed NPR 100,000 reference notional, converted to whole shares at the slippage-adjusted entry price.
 
 The model is for listed ordinary-share trades. It is a research estimate, not a broker settlement or contract-note engine. Broker contract notes and the applicable regulatory schedule remain authoritative.
 
@@ -52,6 +52,12 @@ Every executed fill records:
 - The effective fee schedule / fee-model version.
 
 The run configuration also records the return basis and whether capital-gains tax was included.
+
+## Historical signal validation reference notional
+
+The chronological holdout, the breakout event study and the expanding walk-forward evaluator use a NPR 100,000 reference trade notional. Each signal is converted to `floor(reference_notional / slippage_adjusted_next_session_open)` whole shares. BUY fees are calculated on that executed entry notional and SELL fees on the horizon-exit notional using the effective schedule applicable on each respective date. Net return is `(exit notional - SELL fees) / (entry notional + BUY fees) - 1`. Gross return, average entry/exit fees, round-trip fees and fee drag are also reported. The same five-basis-point slippage assumption is retained on each side. A symbol whose reference notional cannot buy one whole share is omitted from the BUY sample and counted as a reference-size rejection. SELL-following diagnostics remain price movement after an exit signal, not short-sale returns.
+
+This reference notional is a comparison convention, not a claim that NPR 100,000 can always be filled at the modeled price. The event study does not model volume participation, concurrent portfolio cash, market impact or partial fills.
 
 ## Capital-gains tax and known limitations
 
