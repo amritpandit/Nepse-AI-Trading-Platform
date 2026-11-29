@@ -331,7 +331,7 @@ def page_backtesting():
                 "start_date": start_date_str,
                 "end_date": end_date_str,
                 "initial_capital": float(initial_capital),
-                "commission_rate": float(commission),
+                "commission_rate": commission,
                 "slippage_bps": float(slippage),
                 "execution_delay_bars": int(execution_delay),
             },
