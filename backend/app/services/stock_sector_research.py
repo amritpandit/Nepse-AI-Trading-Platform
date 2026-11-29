@@ -1112,16 +1112,17 @@ def _historical_score_validation(
     point_in_time_discontinuity: bool = False,
     include_raw_returns: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate fixed score weights on a chronological 30% holdout.
+    """Evaluate frozen score weights over a point-in-time chronological window.
 
     Every historical score uses only bars available through that signal date.
     Entries occur at the next recorded session's open. The NEPSE Index is only
     a benchmark; sector strength is a same-date cross-sectional median.
     """
+
     if len(rows) < 250:
         return {
             "status": "insufficient_history",
-            "reason": "At least 250 clean stock sessions are required for a 70/30 holdout",
+            "reason": "At least 250 observations are required for indicator warm-up and evaluation",
             "scoring_model_version": "sector-stock-score-v1",
         }
     if not benchmark_rows:
