@@ -684,6 +684,11 @@ def _validation_run_summary(row: ResearchValidationRun) -> dict[str, Any]:
     return {
         "run_id": row.id,
         "model_version": row.model_version,
+        "validation_method": (
+            row.parameters.get("validation_method", "chronological_holdout")
+            if isinstance(row.parameters, dict)
+            else "chronological_holdout"
+        ),
         "sector_filter": row.sector_filter,
         "requested_limit": row.requested_limit,
         "requested_offset": row.requested_offset,
@@ -770,6 +775,86 @@ def create_universe_score_validation_run(
         raise HTTPException(
             status_code=500,
             detail=f"Validation run {run_id} failed; inspect its saved run record.",
+        ) from exc
+
+
+@router.post("/validation/universe/walk-forward/runs")
+def create_universe_walk_forward_validation_run(
+    user: CurrentUser,
+    db: DbSession,
+    sector: Annotated[str | None, Query(max_length=120)] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+    offset: Annotated[int, Query(ge=0, le=500)] = 0,
+    min_samples: Annotated[int, Query(ge=1, le=50)] = 5,
+    folds: Annotated[int, Query(ge=3, le=5)] = 3,
+    initial_train_fraction: Annotated[float, Query(ge=0.40, le=0.70)] = 0.50,
+) -> dict:
+    """Run and persist an expanding multi-fold OOS evaluation of frozen rules."""
+    normalized_sector = sector.strip() if sector and sector.strip() else None
+    parameters: dict[str, Any] = {
+        "validation_method": "expanding_walk_forward_fixed_rule",
+        "sector": normalized_sector,
+        "limit": limit,
+        "offset": offset,
+        "min_samples": min_samples,
+        "folds": folds,
+        "initial_train_fraction": initial_train_fraction,
+    }
+    row = ResearchValidationRun(
+        user_id=user.id,
+        model_version="sector-stock-score-v1",
+        sector_filter=normalized_sector,
+        requested_limit=limit,
+        requested_offset=offset,
+        min_samples=min_samples,
+        status="running",
+        parameters=parameters,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    run_id = row.id
+
+    try:
+        result = UniverseScoreValidationService(db).walk_forward(
+            sector=normalized_sector,
+            limit=limit,
+            offset=offset,
+            min_samples=min_samples,
+            folds=folds,
+            initial_train_fraction=initial_train_fraction,
+        )
+        completed_row = db.get(ResearchValidationRun, run_id)
+        if completed_row is None:
+            raise RuntimeError("Walk-forward validation audit record disappeared during execution")
+        completed_row.status = "success"
+        completed_row.symbols_analyzed = int(result.get("symbols_analyzed", 0) or 0)
+        completed_row.rank_eligible_symbols = int(result.get("rank_eligible_symbols", 0) or 0)
+        latest_price_date = result.get("latest_price_date_in_cohort")
+        completed_row.latest_price_date = (
+            date.fromisoformat(str(latest_price_date)) if latest_price_date else None
+        )
+        completed_row.result = result
+        completed_row.completed_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(completed_row)
+        return {
+            **_validation_run_summary(completed_row),
+            "result": result,
+        }
+    except Exception as exc:
+        db.rollback()
+        failed_row = db.get(ResearchValidationRun, run_id)
+        if failed_row is not None:
+            failed_row.status = "failed"
+            failed_row.error_message = str(exc)[:2000]
+            failed_row.completed_at = datetime.now(UTC)
+            db.commit()
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=500,
+            detail=f"Walk-forward validation run {run_id} failed; inspect its saved run record.",
         ) from exc
 
 
