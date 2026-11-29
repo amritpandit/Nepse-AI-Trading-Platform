@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.models.benchmark import NEPSEIndex
 from app.models.price import Price
 from app.models.stock import Stock
+from app.services.stock_sector_research import _net_buy_event_return
 from app.services.universe_score_validation import UniverseScoreValidationService
 
 
@@ -105,6 +106,11 @@ def test_universe_validation_returns_chronological_holdout_results(
     assert result["clean_history_bars"] == 320
     assert set(result["horizons"]) == {"5", "10", "20"}
     assert isinstance(result["horizons"]["20"]["buy_samples"], int)
+    assert "buy_mean_gross_return_pct" in result["horizons"]["20"]
+    assert "buy_mean_entry_fee_npr" in result["horizons"]["20"]
+    assert "buy_mean_exit_fee_npr" in result["horizons"]["20"]
+    assert "buy_mean_total_fee_npr" in result["horizons"]["20"]
+    assert "buy_mean_fee_drag_pct" in result["horizons"]["20"]
     assert result["rank_eligible"] is (
         result["horizons"]["20"]["buy_samples"] >= 1
         and result["horizons"]["20"]["nepse_benchmark_samples"] >= 1
@@ -158,6 +164,12 @@ def test_expanding_walk_forward_uses_three_ordered_non_overlapping_test_folds(
     assert result["symbols_analyzed"] == 2
     assert result["methodology"]["portfolio_simulation"] is False
     assert result["methodology"]["model_training"].startswith("The score model is a frozen")
+    assert result["methodology"]["buy_costs"]["model_version"] == "nepse_equity_costs_v1"
+    assert result["methodology"]["buy_costs"]["reference_trade_notional_npr"] == 100000.0
+    assert result["methodology"]["buy_costs"]["dp_fee_applies_to"] == ["BUY", "SELL"]
+    assert result["methodology"]["buy_costs"]["capital_gains_tax_included"] is False
+    assert isinstance(result["unsupported_fee_schedule_events"], int)
+    assert isinstance(result["reference_size_rejections"], int)
     for stock_result in result["results"]:
         assert stock_result["completed_folds"] == 3
         assert stock_result["validation_status"] == "evaluated"
@@ -183,3 +195,54 @@ def test_walk_forward_rejects_too_many_folds(
         assert "folds must be between 3 and 5" in str(exc)
     else:
         raise AssertionError("Expected invalid fold count to be rejected")
+
+
+
+def test_fee_aware_validation_return_charges_both_transfer_sides() -> None:
+    result = _net_buy_event_return(
+        entry_open=100.0,
+        exit_close=110.0,
+        entry_date=date(2026, 11, 24),
+        exit_date=date(2026, 11, 27),
+    )
+
+    assert result is not None
+    assert result["quantity"] == 999
+    assert result["entry_notional_npr"] == 99949.95
+    assert result["exit_notional_npr"] == 109835.055
+    assert result["entry_fee_npr"] == 369.82
+    assert result["exit_fee_npr"] == 403.94
+    assert result["total_fee_npr"] == 773.76
+    assert result["fee_model_version"] == "nepse_equity_costs_v1:nepse_commission_2024"
+
+    expected_net_return = (
+        (Decimal("109835.055") - Decimal("403.94"))
+        / (Decimal("99949.95") + Decimal("369.82"))
+    ) - Decimal("1")
+    assert abs(result["net_return"] - float(expected_net_return)) < 1e-12
+    assert result["fee_drag_pct"] > 0
+    assert result["gross_return"] > result["net_return"]
+
+
+def test_fee_aware_validation_rejects_reference_notional_below_one_share() -> None:
+    result = _net_buy_event_return(
+        entry_open=150000.0,
+        exit_close=160000.0,
+        entry_date=date(2026, 11, 24),
+        exit_date=date(2026, 11, 27),
+    )
+    assert result is None
+
+
+def test_fee_aware_validation_fails_closed_before_verified_fee_schedule() -> None:
+    try:
+        _net_buy_event_return(
+            entry_open=100.0,
+            exit_close=110.0,
+            entry_date=date(2011, 1, 1),
+            exit_date=date(2011, 1, 10),
+        )
+    except ValueError as exc:
+        assert "No verified NEPSE equity commission schedule" in str(exc)
+    else:
+        raise AssertionError("Expected unsupported historical fee date to fail closed")

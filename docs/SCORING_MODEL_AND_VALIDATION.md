@@ -1,6 +1,6 @@
 # NEPSE stock research score: rules and validation standard
 
-Snapshot: 25 November 2026
+Snapshot: 29 November 2026
 
 This document describes the existing `sector-stock-score-v1` research model. It is a
 transparent, rule-based research aid for listed ordinary shares. It is not a
@@ -73,17 +73,23 @@ economic return.
 The code includes both a single chronological 70/30 holdout and an
 expanding multi-fold walk-forward evaluation for the frozen score-model rule
 set. The walk-forward evaluator uses sequential, non-overlapping test windows,
-per-date feature history, next-session-open entries and fixed 5/10/20-session
-outcome horizons. It does not fit or retune weights on test folds. The separate
-20-session breakout event study is not a validation of the full composite
-scoring model.
+per-date feature history, next-session-open entries, fixed 5/10/20-session
+outcome horizons and the effective-dated Nepal fee model with a NPR 100,000
+reference notional. It does not fit or retune weights on test folds. The
+separate 20-session breakout event study is not a validation of the full
+composite scoring model.
 
-As of this snapshot, the Neon database has no persisted rows in `backtests`,
+As of 29 November 2026, the latest successful automated import and scan
+processed all 281 of 281 active ordinary shares in the current universe and
+the latest stock-price and NEPSE-index session in the database was 27 November
+2026. This confirms current-universe pipeline coverage for that session; it
+does not remove delisted-security survivorship bias or corporate-action
+adjustment risk.
+
+The Neon database has no persisted portfolio backtest rows in `backtests`,
 `models` or `trades`. No portfolio-wide historical validation,
 risk-adjusted performance or live/paper-trading result has been established
-from those tables. The raw price source is not corporate-action adjusted, 45
-listed ordinary-share symbols are not yet present in Neon, and the index
-history is one session behind stock prices.
+from those tables.
 
 Therefore the score weights and thresholds should be regarded as a
 pre-specified research hypothesis, not a globally proven NEPSE strategy. Do
@@ -102,11 +108,14 @@ against a point-in-time, quality-controlled universe:
 3. Rebuild market and sector features as of each historical signal date. Check
    that no future benchmark, sector or revised source data leaks into the
    signal.
-4. Run expanding-window or rolling walk-forward tests, plus a final untouched
-   holdout. Freeze score weights before that final evaluation.
-5. Include actual Nepal broker/exchange fees, taxes, commissions, slippage,
-   liquidity/turnover limits, price limits, suspensions, partial fills and
-   executable next-session prices.
+4. The fixed-rule expanding multi-fold walk-forward evaluator is now available.
+   Run it across the complete eligible universe and retain a final untouched
+   holdout that is not used to change the score weights.
+5. Historical BUY event returns now include the effective-dated Nepal broker
+   commission, SEBON share fee, DP transfer fee on both sides and configured
+   slippage. Reconcile broker schedules and contract notes; add capital-gains
+   tax, liquidity/turnover limits, price limits, suspensions, partial fills and
+   executable next-session prices before portfolio-level reliance.
 6. Report number of trades, win rate, average/median net return, expectancy,
    profit factor, max drawdown, volatility, Sharpe/Sortino, turnover and
    exposure, plus results by sector, market regime and liquidity bucket.

@@ -13,7 +13,7 @@ The endpoint and dashboard evaluate the fixed `sector-stock-score-v1` research r
 - A maximum 20-session outcome buffer is reserved beyond the final signal date so test events have the required future prices.
 - Same-stock, same-direction trigger spacing is carried across fold boundaries to prevent overlapping outcome windows.
 - A price discontinuity over the existing 15% review threshold resets clean stock history using only data available as of that signal date. A future discontinuity therefore cannot erase or change an earlier fold's signal.
-- BUY outcomes include the repository's illustrative commission and slippage assumptions. NEPSE benchmark returns are matched to stock entry/exit dates. SELL results describe potential exits of existing long holdings and are not short returns.
+- BUY outcomes use the shared `nepal_equity_costs_v1` fee model at the actual BUY and SELL dates. Each event targets NPR 100,000 reference notional, floors to whole shares using the slippage-adjusted next-session open, and applies the dated broker commission, SEBON share fee and DP transfer fee to both transfers. Five basis points of slippage is applied per side. NEPSE benchmark returns are matched to stock entry/exit dates. SELL results describe potential exits of existing long holdings and are not short returns.
 
 ## API
 
@@ -38,10 +38,10 @@ Runs are saved to the existing `research_validation_runs` table and appear in th
 
 A symbol is rank-eligible only when all requested folds complete, it has at least the configured total number of 20-session BUY samples, it has the same minimum number of matched NEPSE samples, and usable 20-session events occur in at least two distinct test folds. Ranking is by aggregate mean 20-session net BUY excess return versus the matched NEPSE index. A positive-excess-fold count is displayed separately so a strong single fold cannot hide inconsistent results.
 
-Reported metrics include sample counts, win rate, mean and median net BUY return, dispersion, profit factor, matched benchmark return, mean excess return and SELL-after-signal holding movement. Pending or missing observations are not converted to zero returns.
+Reported metrics include sample counts, win rate, mean gross and net BUY return, mean entry/exit/round-trip fees, fee drag, median net BUY return, dispersion, profit factor, matched benchmark return, mean excess return and SELL-after-signal holding movement. Pending or missing observations are not converted to zero returns.
 
 ## Limitations
 
-The current active ordinary-share universe does not remove delisted-security survivorship bias. Stored OHLCV is not corporate-action adjusted. The illustrative transaction-cost model must be reconciled with actual broker commissions, SEBON/NEPSE fees, DP charges, taxes, price limits, suspensions, liquidity and slippage before investment use. The event study does not model concurrent positions, cash constraints, position sizing, partial fills, stop/target execution or a portfolio equity curve. It cannot establish future profitability or a guaranteed win rate.
+The current active ordinary-share universe does not remove delisted-security survivorship bias. Stored OHLCV is not corporate-action adjusted. The fee model is effective-dated from 25 April 2011, excludes capital-gains tax and cannot replace broker-specific contract notes or actual settlement charges. The fixed NPR 100,000 reference size does not model liquidity, participation rate, market impact or partial fills; price limits and suspensions are also not simulated. The event study does not model concurrent positions, cash constraints, position sizing, partial fills, stop/target execution or a portfolio equity curve. It cannot establish future profitability or a guaranteed win rate.
 
 A walk-forward result is evidence about historical rule behavior—not an order, a probability of profit, or a recommendation to buy or sell. Run different symbol offsets to cover the full universe; the API intentionally limits each run to 50 symbols to control compute usage.

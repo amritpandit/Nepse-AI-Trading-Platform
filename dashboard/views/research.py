@@ -526,7 +526,12 @@ def page_research() -> None:
                                 "Horizon": f"{horizon} sessions",
                                 "BUY samples": item.get("buy_sample_count"),
                                 "BUY win rate": item.get("buy_win_rate"),
+                                "BUY mean gross return": item.get("buy_mean_gross_return"),
                                 "BUY mean net return": item.get("buy_mean_net_return"),
+                                "Mean entry fee (NPR)": item.get("buy_mean_entry_fee_npr"),
+                                "Mean exit fee (NPR)": item.get("buy_mean_exit_fee_npr"),
+                                "Mean round-trip fees (NPR)": item.get("buy_mean_total_fee_npr"),
+                                "Fee drag (%)": item.get("buy_mean_fee_drag_pct"),
                                 "NEPSE mean return": item.get("nepse_mean_return"),
                                 "Excess vs NEPSE": item.get("mean_excess_vs_nepse"),
                                 "SELL samples": item.get("sell_sample_count"),
@@ -553,7 +558,12 @@ def page_research() -> None:
                             "Horizon": f"{horizon} sessions",
                             "BUY samples": item.get("sample_count"),
                             "BUY win rate": item.get("win_rate"),
+                            "Mean gross return": item.get("mean_gross_return"),
                             "Mean net return": item.get("mean_net_return"),
+                            "Mean entry fee (NPR)": item.get("mean_entry_fee_npr"),
+                            "Mean exit fee (NPR)": item.get("mean_exit_fee_npr"),
+                            "Mean round-trip fees (NPR)": item.get("mean_total_fee_npr"),
+                            "Fee drag (%)": item.get("mean_fee_drag_pct"),
                             "NEPSE mean return": item.get("mean_nepse_index_return"),
                             "Excess vs NEPSE": item.get("mean_excess_vs_nepse"),
                             "SELL sample count": item.get("sell_trigger_following_return_sample_count"),
@@ -568,7 +578,8 @@ def page_research() -> None:
                 )
                 st.caption(
                     "Event study: breakout signal at close, entry at the next session open, "
-                    "fixed-horizon close exits; assumes the displayed commission and slippage. "
+                    "fixed-horizon close exits; uses the Nepal effective-dated fee model, "
+                    "NPR 100,000 reference notional and 5 bps slippage per side. CGT is excluded. "
                     "It is not a full portfolio backtest and does not guarantee future results."
                 )
 
@@ -661,7 +672,10 @@ def page_research() -> None:
                             "20D BUY samples": twenty.get("buy_samples"),
                             "Matched NEPSE samples": twenty.get("nepse_benchmark_samples"),
                             "20D win rate (%)": twenty.get("buy_win_rate_pct"),
+                            "20D mean gross return (%)": twenty.get("buy_mean_gross_return_pct"),
                             "20D mean net return (%)": twenty.get("buy_mean_net_return_pct"),
+                            "20D round-trip fees (NPR)": twenty.get("buy_mean_total_fee_npr"),
+                            "20D fee drag (%)": twenty.get("buy_mean_fee_drag_pct"),
                             "20D NEPSE mean (%)": twenty.get("nepse_mean_return_pct"),
                             "20D excess vs NEPSE (%)": twenty.get("mean_excess_vs_nepse_pct"),
                             "SELL triggers": item.get("sell_trigger_count"),
@@ -834,7 +848,10 @@ def page_research() -> None:
                                             "Test end": fold_item.get("test_end_date"),
                                             "BUY samples": fold20.get("buy_samples"),
                                             "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                            "Mean gross return (%)": fold20.get("buy_mean_gross_return_pct"),
                                             "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                            "Mean round-trip fees (NPR)": fold20.get("buy_mean_total_fee_npr"),
+                                            "Fee drag (%)": fold20.get("buy_mean_fee_drag_pct"),
                                             "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
                                         }
                                     )
@@ -954,6 +971,14 @@ def page_research() -> None:
                 "Test folds",
                 wf_result.get("fold_count", 0),
             )
+            fee_basis = wf_result.get("methodology", {}).get("buy_costs", {})
+            st.caption(
+                "Cost basis: "
+                f"{fee_basis.get('model_version', 'unavailable')} · "
+                f"reference notional NPR {fee_basis.get('reference_trade_notional_npr', 'n/a')} · "
+                f"slippage {fee_basis.get('slippage_bps_per_side', 'n/a')} bps per side · "
+                "CGT excluded"
+            )
             wf_rows = []
             for item in wf_result.get("results", []):
                 twenty = item.get("horizons", {}).get("20", {})
@@ -965,7 +990,10 @@ def page_research() -> None:
                         "Status": item.get("validation_status"),
                         "20D BUY samples": twenty.get("buy_samples"),
                         "20D win rate (%)": twenty.get("buy_win_rate_pct"),
+                        "20D mean gross return (%)": twenty.get("buy_mean_gross_return_pct"),
                         "20D mean net return (%)": twenty.get("buy_mean_net_return_pct"),
+                        "20D round-trip fees (NPR)": twenty.get("buy_mean_total_fee_npr"),
+                        "20D fee drag (%)": twenty.get("buy_mean_fee_drag_pct"),
                         "20D excess vs NEPSE (%)": twenty.get("mean_excess_vs_nepse_pct"),
                         "Positive-excess folds": (
                             f"{item.get('positive_excess_folds_20d', 0)}/"
@@ -1022,7 +1050,10 @@ def page_research() -> None:
                                 "Test sessions": fold_item.get("test_signal_sessions"),
                                 "BUY samples": fold20.get("buy_samples"),
                                 "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                "Mean gross return (%)": fold20.get("buy_mean_gross_return_pct"),
                                 "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                "Mean round-trip fees (NPR)": fold20.get("buy_mean_total_fee_npr"),
+                                "Fee drag (%)": fold20.get("buy_mean_fee_drag_pct"),
                                 "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
                             }
                         )

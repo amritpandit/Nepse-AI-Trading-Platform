@@ -12,7 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.models.benchmark import NEPSEIndex
 from app.models.stock import Stock
+from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from app.services.stock_sector_research import (
+    SLIPPAGE_BPS,
+    VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR,
     StockSectorResearchService,
     _clean_after_latest_discontinuity,
     _historical_score_validation,
@@ -132,10 +135,17 @@ class UniverseScoreValidationService:
                     "buy_samples": buy_samples,
                     "nepse_benchmark_samples": benchmark_samples,
                     "buy_win_rate_pct": self._percent(buy_win_rate),
+                    "buy_mean_gross_return_pct": self._percent(
+                        metrics.get("buy_mean_gross_return")
+                    ),
                     "buy_mean_net_return_pct": self._percent(buy_mean),
                     "buy_median_net_return_pct": self._percent(
                         metrics.get("buy_median_net_return")
                     ),
+                    "buy_mean_entry_fee_npr": metrics.get("buy_mean_entry_fee_npr"),
+                    "buy_mean_exit_fee_npr": metrics.get("buy_mean_exit_fee_npr"),
+                    "buy_mean_total_fee_npr": metrics.get("buy_mean_total_fee_npr"),
+                    "buy_mean_fee_drag_pct": metrics.get("buy_mean_fee_drag_pct"),
                     "nepse_mean_return_pct": self._percent(nepse_mean),
                     "mean_excess_vs_nepse_pct": self._percent(excess),
                     "sell_samples": sell_samples,
@@ -166,6 +176,16 @@ class UniverseScoreValidationService:
                     "price_discontinuity_flagged": bool(discontinuity.get("flagged")),
                     "buy_trigger_count": int(validation.get("buy_trigger_count", 0) or 0),
                     "sell_trigger_count": int(validation.get("sell_trigger_count", 0) or 0),
+                    "unsupported_fee_schedule_events": int(
+                        validation.get("assumptions", {}).get(
+                            "unsupported_fee_schedule_events", 0
+                        ) or 0
+                    ),
+                    "reference_size_rejections": int(
+                        validation.get("assumptions", {}).get(
+                            "reference_size_rejections", 0
+                        ) or 0
+                    ),
                     "rank_eligible": rank_eligible,
                     "rank_basis": "20-session mean net BUY excess return versus NEPSE",
                     "horizons": horizon_metrics,
@@ -346,6 +366,11 @@ class UniverseScoreValidationService:
             all_samples: dict[str, dict[str, list[float]]] = {
                 str(horizon): {
                     "buy_net": [],
+                    "buy_gross": [],
+                    "buy_entry_fee_npr": [],
+                    "buy_exit_fee_npr": [],
+                    "buy_total_fee_npr": [],
+                    "buy_fee_drag_pct": [],
                     "benchmark": [],
                     "excess": [],
                     "sell_following": [],
@@ -359,6 +384,8 @@ class UniverseScoreValidationService:
             folds_with_20d_samples = 0
             buy_triggers = 0
             sell_triggers = 0
+            unsupported_fee_schedule_events = 0
+            reference_size_rejections = 0
 
             for fold_index in range(folds):
                 fold_start = initial_end + (test_sessions * fold_index) // folds
@@ -382,13 +409,35 @@ class UniverseScoreValidationService:
                     point_in_time_discontinuity=True,
                     include_raw_returns=True,
                 )
+                validation_assumptions = validation.get("assumptions", {})
+                validation_assumptions = (
+                    validation_assumptions
+                    if isinstance(validation_assumptions, dict)
+                    else {}
+                )
+                unsupported_fee_schedule_events += int(
+                    validation_assumptions.get("unsupported_fee_schedule_events", 0) or 0
+                )
+                reference_size_rejections += int(
+                    validation_assumptions.get("reference_size_rejections", 0) or 0
+                )
                 sample_payload = validation.get("sample_returns", {})
                 sample_payload = sample_payload if isinstance(sample_payload, dict) else {}
                 fold_horizons: dict[str, dict[str, Any]] = {}
                 for horizon in VALIDATION_HORIZONS:
                     key = str(horizon)
                     by_type: dict[str, list[float]] = {}
-                    for sample_type in ("buy_net", "benchmark", "excess", "sell_following"):
+                    for sample_type in (
+                        "buy_net",
+                        "buy_gross",
+                        "buy_entry_fee_npr",
+                        "buy_exit_fee_npr",
+                        "buy_total_fee_npr",
+                        "buy_fee_drag_pct",
+                        "benchmark",
+                        "excess",
+                        "sell_following",
+                    ):
                         bucket = sample_payload.get(sample_type, {})
                         values = bucket.get(key, []) if isinstance(bucket, dict) else []
                         by_type[sample_type] = [
@@ -400,11 +449,29 @@ class UniverseScoreValidationService:
                     benchmark_stats = self._summarize_returns(by_type["benchmark"])
                     excess_stats = self._summarize_returns(by_type["excess"])
                     sell_stats = self._summarize_returns(by_type["sell_following"])
+                    gross_stats = self._summarize_returns(by_type["buy_gross"])
                     fold_horizons[key] = {
                         "buy_samples": buy_stats["samples"],
                         "buy_win_rate_pct": buy_stats["win_rate_pct"],
                         "buy_mean_net_return_pct": buy_stats["mean_return_pct"],
                         "buy_median_net_return_pct": buy_stats["median_return_pct"],
+                        "buy_mean_gross_return_pct": gross_stats["mean_return_pct"],
+                        "buy_mean_entry_fee_npr": (
+                            round(mean(by_type["buy_entry_fee_npr"]), 2)
+                            if by_type["buy_entry_fee_npr"] else None
+                        ),
+                        "buy_mean_exit_fee_npr": (
+                            round(mean(by_type["buy_exit_fee_npr"]), 2)
+                            if by_type["buy_exit_fee_npr"] else None
+                        ),
+                        "buy_mean_total_fee_npr": (
+                            round(mean(by_type["buy_total_fee_npr"]), 2)
+                            if by_type["buy_total_fee_npr"] else None
+                        ),
+                        "buy_mean_fee_drag_pct": (
+                            round(mean(by_type["buy_fee_drag_pct"]), 4)
+                            if by_type["buy_fee_drag_pct"] else None
+                        ),
                         "nepse_benchmark_samples": benchmark_stats["samples"],
                         "nepse_mean_return_pct": benchmark_stats["mean_return_pct"],
                         "mean_excess_vs_nepse_pct": excess_stats["mean_return_pct"],
@@ -443,6 +510,12 @@ class UniverseScoreValidationService:
                         "history_available_through": fold_input[-1].date.isoformat(),
                         "buy_triggers": int(validation.get("buy_trigger_count", 0) or 0),
                         "sell_triggers": int(validation.get("sell_trigger_count", 0) or 0),
+                        "unsupported_fee_schedule_events": int(
+                            validation_assumptions.get("unsupported_fee_schedule_events", 0) or 0
+                        ),
+                        "reference_size_rejections": int(
+                            validation_assumptions.get("reference_size_rejections", 0) or 0
+                        ),
                         "horizons": fold_horizons,
                         "warning": validation.get("warning"),
                     }
@@ -456,11 +529,29 @@ class UniverseScoreValidationService:
                 benchmark_stats = self._summarize_returns(samples["benchmark"])
                 excess_stats = self._summarize_returns(samples["excess"])
                 sell_stats = self._summarize_returns(samples["sell_following"])
+                gross_stats = self._summarize_returns(samples["buy_gross"])
                 aggregate_horizons[key] = {
                     "buy_samples": buy_stats["samples"],
                     "buy_win_rate_pct": buy_stats["win_rate_pct"],
                     "buy_mean_net_return_pct": buy_stats["mean_return_pct"],
                     "buy_median_net_return_pct": buy_stats["median_return_pct"],
+                    "buy_mean_gross_return_pct": gross_stats["mean_return_pct"],
+                    "buy_mean_entry_fee_npr": (
+                        round(mean(samples["buy_entry_fee_npr"]), 2)
+                        if samples["buy_entry_fee_npr"] else None
+                    ),
+                    "buy_mean_exit_fee_npr": (
+                        round(mean(samples["buy_exit_fee_npr"]), 2)
+                        if samples["buy_exit_fee_npr"] else None
+                    ),
+                    "buy_mean_total_fee_npr": (
+                        round(mean(samples["buy_total_fee_npr"]), 2)
+                        if samples["buy_total_fee_npr"] else None
+                    ),
+                    "buy_mean_fee_drag_pct": (
+                        round(mean(samples["buy_fee_drag_pct"]), 4)
+                        if samples["buy_fee_drag_pct"] else None
+                    ),
                     "buy_std_dev_net_return_pct": buy_stats["std_dev_pct"],
                     "buy_profit_factor": buy_stats["profit_factor"],
                     "nepse_benchmark_samples": benchmark_stats["samples"],
@@ -506,6 +597,8 @@ class UniverseScoreValidationService:
                     "completed_folds": completed_folds,
                     "buy_trigger_count": buy_triggers,
                     "sell_trigger_count": sell_triggers,
+                    "unsupported_fee_schedule_events": unsupported_fee_schedule_events,
+                    "reference_size_rejections": reference_size_rejections,
                     "folds_with_20d_samples": folds_with_20d_samples,
                     "positive_excess_folds_20d": positive_excess_folds,
                     "walk_forward_evidence": evidence,
@@ -579,6 +672,12 @@ class UniverseScoreValidationService:
             "fold_count": folds,
             "initial_train_fraction": initial_train_fraction,
             "latest_price_date_in_cohort": latest_price_date,
+            "unsupported_fee_schedule_events": sum(
+                item.get("unsupported_fee_schedule_events", 0) for item in results
+            ),
+            "reference_size_rejections": sum(
+                item.get("reference_size_rejections", 0) for item in results
+            ),
             "results": results,
             "cross_symbol_summary": cross_symbol_summary,
             "methodology": {
@@ -598,8 +697,31 @@ class UniverseScoreValidationService:
                 "buy_entry": "Next recorded session open after a completed daily-close signal.",
                 "buy_exit": "Fixed horizon close at 5, 10 or 20 sessions from the signal date.",
                 "buy_costs": {
-                    "one_way_commission_rate": 0.005,
-                    "slippage_bps_per_side": 5.0,
+                    "model_version": NepalEquityTransactionCostModel.version,
+                    "reference_trade_notional_npr": float(
+                        VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR
+                    ),
+                    "share_quantity": (
+                        "Whole shares are floored from NPR 100,000 reference notional "
+                        "using the slippage-adjusted next-session open."
+                    ),
+                    "broker_commission": (
+                        "Effective-dated NEPSE commission tier and minimum transaction "
+                        "charge, applied to each full BUY and SELL notional."
+                    ),
+                    "sebon_share_fee_rate": float(
+                        NepalEquityTransactionCostModel.sebon_fee_rate
+                    ),
+                    "dp_transfer_fee_npr": float(
+                        NepalEquityTransactionCostModel.dp_fixed_fee
+                    ),
+                    "dp_fee_applies_to": ["BUY", "SELL"],
+                    "slippage_bps_per_side": SLIPPAGE_BPS,
+                    "return_basis": (
+                        "(exit notional less SELL fees) / "
+                        "(entry notional plus BUY fees) - 1"
+                    ),
+                    "capital_gains_tax_included": False,
                 },
                 "cooldown": (
                     "Signals for the same stock and direction are spaced by at least 20 "
@@ -613,7 +735,7 @@ class UniverseScoreValidationService:
                     "This is an event-study of a frozen rules model, not a capital-constrained portfolio simulation.",
                     "The current active ordinary-share universe does not remove delisted-security survivorship bias.",
                     "Raw prices are not corporate-action adjusted; possible discontinuities are quarantined point-in-time.",
-                    "The illustrative cost assumptions must be reconciled with actual broker, exchange, SEBON, DP, tax and liquidity costs.",
+                    "The fee model excludes capital-gains tax and is not a substitute for broker contract notes or actual settlement charges.",
                     "Fold consistency and historical returns are not proof of future profitability.",
                 ],
             },
@@ -679,8 +801,27 @@ class UniverseScoreValidationService:
             "buy_entry": "Next recorded session open after a completed daily-close signal.",
             "buy_exit": "Fixed horizon close at 5, 10 or 20 sessions from the signal date.",
             "buy_costs": {
-                "one_way_commission_rate": 0.005,
-                "slippage_bps_per_side": 5.0,
+                "model_version": NepalEquityTransactionCostModel.version,
+                "reference_trade_notional_npr": float(
+                    VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR
+                ),
+                "broker_commission": (
+                    "Effective-dated commission tier and minimum charge on each "
+                    "executed BUY and SELL transaction."
+                ),
+                "sebon_share_fee_rate": float(
+                    NepalEquityTransactionCostModel.sebon_fee_rate
+                ),
+                "dp_transfer_fee_npr": float(
+                    NepalEquityTransactionCostModel.dp_fixed_fee
+                ),
+                "dp_fee_applies_to": ["BUY", "SELL"],
+                "slippage_bps_per_side": SLIPPAGE_BPS,
+                "capital_gains_tax_included": False,
+                "return_basis": (
+                    "(exit notional less SELL fees) / "
+                    "(entry notional plus BUY fees) - 1"
+                ),
             },
             "sell_interpretation": (
                 "SELL signals are reviewed as potential exits for an existing long "
