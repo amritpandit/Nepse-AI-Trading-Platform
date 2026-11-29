@@ -204,8 +204,6 @@ def render_ai_signal_centre() -> None:
 
     st.divider()
 
- 
-
 
 
 def _render_pipeline_readiness() -> None:
