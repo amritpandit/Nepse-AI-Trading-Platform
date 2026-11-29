@@ -471,6 +471,12 @@ class UniverseScoreValidationService:
                     "mean_forward_return_after_sell_pct": sell_stats["mean_return_pct"],
                 }
 
+            completed_folds = sum(
+                1 for item in fold_rows if item["status"] == "evaluated"
+            )
+            all_folds_evaluated = (
+                len(fold_rows) == folds and completed_folds == folds
+            )
             twenty = aggregate_horizons["20"]
             rank_eligible = (
                 all_folds_evaluated
@@ -487,12 +493,6 @@ class UniverseScoreValidationService:
                 if folds_with_20d_samples > 0
                 and positive_excess_folds < folds_with_20d_samples / 2
                 else "mixed_or_no_directional_edge"
-            )
-            completed_folds = sum(
-                1 for item in fold_rows if item["status"] == "evaluated"
-            )
-            all_folds_evaluated = (
-                len(fold_rows) == folds and completed_folds == folds
             )
             results.append(
                 {
