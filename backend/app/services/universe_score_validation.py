@@ -135,10 +135,17 @@ class UniverseScoreValidationService:
                     "buy_samples": buy_samples,
                     "nepse_benchmark_samples": benchmark_samples,
                     "buy_win_rate_pct": self._percent(buy_win_rate),
+                    "buy_mean_gross_return_pct": self._percent(
+                        metrics.get("buy_mean_gross_return")
+                    ),
                     "buy_mean_net_return_pct": self._percent(buy_mean),
                     "buy_median_net_return_pct": self._percent(
                         metrics.get("buy_median_net_return")
                     ),
+                    "buy_mean_entry_fee_npr": metrics.get("buy_mean_entry_fee_npr"),
+                    "buy_mean_exit_fee_npr": metrics.get("buy_mean_exit_fee_npr"),
+                    "buy_mean_total_fee_npr": metrics.get("buy_mean_total_fee_npr"),
+                    "buy_mean_fee_drag_pct": metrics.get("buy_mean_fee_drag_pct"),
                     "nepse_mean_return_pct": self._percent(nepse_mean),
                     "mean_excess_vs_nepse_pct": self._percent(excess),
                     "sell_samples": sell_samples,
@@ -169,6 +176,16 @@ class UniverseScoreValidationService:
                     "price_discontinuity_flagged": bool(discontinuity.get("flagged")),
                     "buy_trigger_count": int(validation.get("buy_trigger_count", 0) or 0),
                     "sell_trigger_count": int(validation.get("sell_trigger_count", 0) or 0),
+                    "unsupported_fee_schedule_events": int(
+                        validation.get("assumptions", {}).get(
+                            "unsupported_fee_schedule_events", 0
+                        ) or 0
+                    ),
+                    "reference_size_rejections": int(
+                        validation.get("assumptions", {}).get(
+                            "reference_size_rejections", 0
+                        ) or 0
+                    ),
                     "rank_eligible": rank_eligible,
                     "rank_basis": "20-session mean net BUY excess return versus NEPSE",
                     "horizons": horizon_metrics,
