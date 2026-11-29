@@ -756,8 +756,27 @@ class UniverseScoreValidationService:
             "buy_entry": "Next recorded session open after a completed daily-close signal.",
             "buy_exit": "Fixed horizon close at 5, 10 or 20 sessions from the signal date.",
             "buy_costs": {
-                "one_way_commission_rate": 0.005,
-                "slippage_bps_per_side": 5.0,
+                "model_version": NepalEquityTransactionCostModel.version,
+                "reference_trade_notional_npr": float(
+                    VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR
+                ),
+                "broker_commission": (
+                    "Effective-dated commission tier and minimum charge on each "
+                    "executed BUY and SELL transaction."
+                ),
+                "sebon_share_fee_rate": float(
+                    NepalEquityTransactionCostModel.sebon_fee_rate
+                ),
+                "dp_transfer_fee_npr": float(
+                    NepalEquityTransactionCostModel.dp_fixed_fee
+                ),
+                "dp_fee_applies_to": ["BUY", "SELL"],
+                "slippage_bps_per_side": SLIPPAGE_BPS,
+                "capital_gains_tax_included": False,
+                "return_basis": (
+                    "(exit notional less SELL fees) / "
+                    "(entry notional plus BUY fees) - 1"
+                ),
             },
             "sell_interpretation": (
                 "SELL signals are reviewed as potential exits for an existing long "
