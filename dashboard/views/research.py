@@ -885,7 +885,7 @@ def page_research() -> None:
             key="research_wf_run",
             type="primary",
         ):
-            wf_params = {
+            wf_params: dict[str, str | int | float] = {
                 "limit": int(wf_limit),
                 "offset": int(wf_offset),
                 "min_samples": int(wf_min_samples),
