@@ -834,7 +834,10 @@ def page_research() -> None:
                                             "Test end": fold_item.get("test_end_date"),
                                             "BUY samples": fold20.get("buy_samples"),
                                             "BUY win rate (%)": fold20.get("buy_win_rate_pct"),
+                                            "Mean gross return (%)": fold20.get("buy_mean_gross_return_pct"),
                                             "Mean net return (%)": fold20.get("buy_mean_net_return_pct"),
+                                            "Mean round-trip fees (NPR)": fold20.get("buy_mean_total_fee_npr"),
+                                            "Fee drag (%)": fold20.get("buy_mean_fee_drag_pct"),
                                             "Excess vs NEPSE (%)": fold20.get("mean_excess_vs_nepse_pct"),
                                         }
                                     )
