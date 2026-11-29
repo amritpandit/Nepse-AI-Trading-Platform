@@ -1105,6 +1105,12 @@ def _historical_score_validation(
     rows: list[Price],
     benchmark_rows: list[NEPSEIndex],
     sector_histories: list[list[Price]],
+    *,
+    evaluation_start_index: int | None = None,
+    cooldown_buy_index: int | None = None,
+    cooldown_sell_index: int | None = None,
+    point_in_time_discontinuity: bool = False,
+    include_raw_returns: bool = False,
 ) -> dict[str, Any]:
     """Evaluate fixed score weights on a chronological 30% holdout.
 
@@ -1125,8 +1131,18 @@ def _historical_score_validation(
             "scoring_model_version": "sector-stock-score-v1",
         }
 
-    split_index = max(200, int(len(rows) * 0.70))
     horizons = (5, 10, 20)
+    split_index = (
+        evaluation_start_index
+        if evaluation_start_index is not None
+        else max(200, int(len(rows) * 0.70))
+    )
+    if split_index < 200 or split_index >= len(rows) - max(horizons) - 1:
+        return {
+            "status": "insufficient_test_window",
+            "reason": "The chronological evaluation window is too short after indicator warm-up",
+            "scoring_model_version": "sector-stock-score-v1",
+        }
     buy_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     benchmark_results: dict[str, list[float]] = {str(h): [] for h in horizons}
     excess_results: dict[str, list[float]] = {str(h): [] for h in horizons}
@@ -1175,13 +1191,26 @@ def _historical_score_validation(
     }
     benchmark_by_date = {row.date: row for row in benchmark_rows}
 
-    last_buy_index = split_index - max(horizons)
-    last_sell_index = split_index - max(horizons)
+    last_buy_index = max(
+        split_index - max(horizons),
+        cooldown_buy_index if cooldown_buy_index is not None else split_index - max(horizons),
+    )
+    last_sell_index = max(
+        split_index - max(horizons),
+        cooldown_sell_index if cooldown_sell_index is not None else split_index - max(horizons),
+    )
+    buy_trigger_indices: list[int] = []
+    sell_trigger_indices: list[int] = []
     for index in range(split_index, len(rows) - max(horizons) - 1):
+        prefix = rows[: index + 1]
+        if point_in_time_discontinuity:
+            # A later corporate-action-like jump must not rewrite an earlier test date.
+            prefix, _ = _clean_after_latest_discontinuity(prefix)
+            if len(prefix) < 200:
+                continue
+        indicators = _indicator_snapshot(prefix)
+        smc = _smc_snapshot(prefix)
         if index - last_buy_index >= max(horizons):
-            prefix = rows[: index + 1]
-            indicators = _indicator_snapshot(prefix)
-            smc = _smc_snapshot(prefix)
             market = _market_context_at_date(benchmark_rows, rows[index].date)
             sector: dict[str, Any] | None = None
             sector_relative_strength: dict[str, float] = {}
@@ -1216,6 +1245,7 @@ def _historical_score_validation(
                 entry_open = rows[index + 1].open
                 if entry_open is not None and float(entry_open) > 0:
                     last_buy_index = index
+                    buy_trigger_indices.append(index)
                     buy_dates.append(rows[index].date.isoformat())
                     entry_fill = float(entry_open) * (1.0 + SLIPPAGE_BPS / 10_000.0)
                     benchmark_entry = benchmark_by_date.get(rows[index + 1].date)
@@ -1256,6 +1286,7 @@ def _historical_score_validation(
                 entry_open = rows[index + 1].open
                 if entry_open is not None and float(entry_open) > 0:
                     last_sell_index = index
+                    sell_trigger_indices.append(index)
                     sell_dates.append(rows[index].date.isoformat())
                     for horizon in horizons:
                         exit_close = float(rows[index + horizon].close)
@@ -1329,6 +1360,20 @@ def _historical_score_validation(
         "warning": (
             "Research holdout only, not live profitability proof. It assumes the source's raw "
             "prices; corporate-action adjustment and survivorship-bias controls remain required."
+        ),
+        **(
+            {
+                "sample_returns": {
+                    "buy_net": buy_results,
+                    "benchmark": benchmark_results,
+                    "excess": excess_results,
+                    "sell_following": sell_following,
+                },
+                "buy_trigger_indices": buy_trigger_indices,
+                "sell_trigger_indices": sell_trigger_indices,
+            }
+            if include_raw_returns
+            else {}
         ),
     }
 
