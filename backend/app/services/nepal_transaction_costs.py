@@ -77,9 +77,9 @@ SCHEDULES: tuple[CommissionSchedule, ...] = (
         rates=(
             (Decimal("50000"), Decimal("0.0036")),
             (Decimal("500000"), Decimal("0.0033")),
-            (Decimal("2000000"), Decimal("0.0031")),
+            (Decimal("2000000"), Decimal("0.00306")),
             (Decimal("10000000"), Decimal("0.0027")),
-            (Decimal("Infinity"), Decimal("0.0024")),
+            (Decimal("Infinity"), Decimal("0.00243")),
         ),
         minimum_commission=Decimal("10.00"),
     ),
