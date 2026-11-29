@@ -4,7 +4,7 @@ This is an event-study ranking aid, not a capital-constrained portfolio simulati
 """
 from __future__ import annotations
 
-from statistics import fmean, mean, median
+from statistics import fmean, mean, median, stdev
 from typing import Any
 
 import sqlalchemy as sa
@@ -295,18 +295,22 @@ class UniverseScoreValidationService:
             )
         )
 
-        members_by_sector: dict[str, list[list[Any]]] = {}
+        members_by_sector: dict[str, list[tuple[int, list[Any]]]] = {}
         for member in cohort:
             if member.sector:
                 members_by_sector.setdefault(member.sector, []).append(
-                    _valid_history(histories.get(member.id, []))
+                    (member.id, _valid_history(histories.get(member.id, [])))
                 )
 
         results: list[dict[str, Any]] = []
         for stock in selected:
             rows = _valid_history(histories.get(stock.id, []))
             sector_histories = (
-                members_by_sector.get(stock.sector, [])
+                [
+                    member_history
+                    for member_id, member_history in members_by_sector.get(stock.sector, [])
+                    if member_id != stock.id
+                ]
                 if stock.sector
                 else []
             )
@@ -635,7 +639,7 @@ class UniverseScoreValidationService:
             "mean_return_pct": round(mean(values) * 100.0, 4),
             "median_return_pct": round(median(values) * 100.0, 4),
             "std_dev_pct": (
-                round(float(__import__("statistics").stdev(values)) * 100.0, 4)
+                round(float(stdev(values)) * 100.0, 4)
                 if len(values) > 1
                 else None
             ),
