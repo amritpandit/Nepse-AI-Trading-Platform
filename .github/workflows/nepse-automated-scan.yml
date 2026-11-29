@@ -400,7 +400,7 @@ jobs:
           
           # This is a read-only request. Retry briefly if the free API is waking
           # or restarting; never let report collection hide the original job result.
-          for attempt in range(6):
+          for attempt in range(4):
               try:
                   response = requests.get(
                       f"{base}/research/automation/history",
@@ -431,6 +431,7 @@ jobs:
                       row for row in payload["runs"]
                       if isinstance(row, dict) and str(row.get("run_key") or "") == run_id
                   ]
+                  audit_error = None
                   break
               except (requests.RequestException, ValueError) as exc:
                   audit_error = type(exc).__name__
@@ -455,6 +456,13 @@ jobs:
                   if summary_of(row).get("source_latest_index_date")
               ),
               None,
+          )
+          catalogue_count = max(
+              (
+                  int(summary_of(row).get("catalogue_symbols_count", 0))
+                  for row in imports
+              ),
+              default=0,
           )
           source_dates = {}
           for row in imports:
@@ -502,12 +510,6 @@ jobs:
                   "The workflow result above remains authoritative.",
                   "",
               ])
-          elif audit_error and not records:
-              lines.extend([
-                  f"**Audit history could not be retrieved** ({audit_error}). "
-                  "The workflow result above remains authoritative.",
-                  "",
-              ])
           elif not records:
               lines.extend([
                   "**No persisted automation records were found for this run ID.**",
@@ -534,7 +536,9 @@ jobs:
                       "## Per-symbol source freshness",
                       "",
                       f"- Latest NEPSE index session: **{latest_index_date}**",
+                      f"- Catalogue symbols: **{catalogue_count or 'unavailable'}**",
                       f"- Symbols with a source date: **{len(source_dates)}**",
+                      f"- Symbols without a source date: **{max(catalogue_count - len(source_dates), 0) if catalogue_count else 'unavailable'}**",
                       f"- Current at index session: **{len(current_symbols)}**",
                       f"- Behind index session: **{len(lagging_symbols)}**",
                       f"- Later than index session: **{len(future_symbols)}**",
@@ -564,7 +568,9 @@ jobs:
                       "## Per-symbol source freshness",
                       "",
                       f"- Latest index session was not recorded in this run.",
+                      f"- Catalogue symbols: **{catalogue_count or 'unavailable'}**",
                       f"- Symbols with a source date: **{len(source_dates)}**",
+                      f"- Symbols without a source date: **{max(catalogue_count - len(source_dates), 0) if catalogue_count else 'unavailable'}**",
                       "",
                   ])
               
