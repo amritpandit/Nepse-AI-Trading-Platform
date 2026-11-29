@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import statistics
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 from typing import Any
 
@@ -13,6 +14,7 @@ from app.models.price import Price
 from app.models.stock import Stock
 from app.services.stock_lifecycle import is_symbol_tradable
 from app.services.stock_lifecycle import get_symbol_lifecycle
+from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from sqlalchemy.orm import Session
 
 # Price gaps beyond the normal daily band are treated as possible corporate
@@ -23,8 +25,67 @@ RESEARCH_SOURCE_WARNING = (
     "Price discontinuities above 15% are flagged; flagged histories are "
     "not used for BUY triggers until sufficient post-event observations exist."
 )
-TRADING_COST_RATE = 0.005  # illustrative one-way transaction fee assumption
+VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR = Decimal("100000.00")
 SLIPPAGE_BPS = 5.0
+
+
+def _net_buy_event_return(
+    entry_open: float | Decimal,
+    exit_close: float | Decimal,
+    entry_date: date,
+    exit_date: date,
+    *,
+    reference_trade_notional: Decimal = VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR,
+    slippage_bps: float = SLIPPAGE_BPS,
+) -> dict[str, Any] | None:
+    """Calculate a Nepal-fee-aware BUY event return for a fixed reference notional.
+
+    The reference notional is converted to an integer share quantity at the
+    slippage-adjusted entry price. Each executed BUY/SELL transfer is charged
+    the effective fee schedule applicable on its own settlement date.
+    Returns None when the reference notional cannot acquire one whole share.
+    """
+    entry_price = Decimal(str(entry_open))
+    exit_price = Decimal(str(exit_close))
+    if entry_price <= 0 or exit_price <= 0 or reference_trade_notional <= 0:
+        return None
+
+    slippage_rate = Decimal(str(slippage_bps)) / Decimal("10000")
+    entry_fill = entry_price * (Decimal("1") + slippage_rate)
+    exit_fill = exit_price * (Decimal("1") - slippage_rate)
+    quantity = int(reference_trade_notional // entry_fill)
+    if quantity < 1:
+        return None
+
+    entry_notional = entry_fill * quantity
+    exit_notional = exit_fill * quantity
+    cost_model = NepalEquityTransactionCostModel()
+    entry_costs = cost_model.calculate(entry_notional, entry_date, "BUY")
+    exit_costs = cost_model.calculate(exit_notional, exit_date, "SELL")
+
+    invested = entry_notional + entry_costs.total
+    proceeds = exit_notional - exit_costs.total
+    if invested <= 0:
+        return None
+
+    gross_return = exit_fill / entry_fill - Decimal("1")
+    net_return = proceeds / invested - Decimal("1")
+    return {
+        "quantity": quantity,
+        "entry_notional_npr": float(entry_notional),
+        "exit_notional_npr": float(exit_notional),
+        "entry_fee_npr": float(entry_costs.total),
+        "exit_fee_npr": float(exit_costs.total),
+        "total_fee_npr": float(entry_costs.total + exit_costs.total),
+        "gross_return": float(gross_return),
+        "net_return": float(net_return),
+        "fee_drag_pct": float((gross_return - net_return) * Decimal("100")),
+        "fee_model_version": (
+            entry_costs.model_version
+            if entry_costs.model_version == exit_costs.model_version
+            else f"{entry_costs.model_version}|{exit_costs.model_version}"
+        ),
+    }
 
 
 def _ema(values: np.ndarray, span: int) -> np.ndarray:
