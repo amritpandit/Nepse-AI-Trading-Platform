@@ -12,7 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.models.benchmark import NEPSEIndex
 from app.models.stock import Stock
+from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from app.services.stock_sector_research import (
+    SLIPPAGE_BPS,
+    VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR,
     StockSectorResearchService,
     _clean_after_latest_discontinuity,
     _historical_score_validation,
@@ -346,6 +349,11 @@ class UniverseScoreValidationService:
             all_samples: dict[str, dict[str, list[float]]] = {
                 str(horizon): {
                     "buy_net": [],
+                    "buy_gross": [],
+                    "buy_entry_fee_npr": [],
+                    "buy_exit_fee_npr": [],
+                    "buy_total_fee_npr": [],
+                    "buy_fee_drag_pct": [],
                     "benchmark": [],
                     "excess": [],
                     "sell_following": [],
@@ -388,7 +396,17 @@ class UniverseScoreValidationService:
                 for horizon in VALIDATION_HORIZONS:
                     key = str(horizon)
                     by_type: dict[str, list[float]] = {}
-                    for sample_type in ("buy_net", "benchmark", "excess", "sell_following"):
+                    for sample_type in (
+                        "buy_net",
+                        "buy_gross",
+                        "buy_entry_fee_npr",
+                        "buy_exit_fee_npr",
+                        "buy_total_fee_npr",
+                        "buy_fee_drag_pct",
+                        "benchmark",
+                        "excess",
+                        "sell_following",
+                    ):
                         bucket = sample_payload.get(sample_type, {})
                         values = bucket.get(key, []) if isinstance(bucket, dict) else []
                         by_type[sample_type] = [
@@ -400,11 +418,29 @@ class UniverseScoreValidationService:
                     benchmark_stats = self._summarize_returns(by_type["benchmark"])
                     excess_stats = self._summarize_returns(by_type["excess"])
                     sell_stats = self._summarize_returns(by_type["sell_following"])
+                    gross_stats = self._summarize_returns(by_type["buy_gross"])
                     fold_horizons[key] = {
                         "buy_samples": buy_stats["samples"],
                         "buy_win_rate_pct": buy_stats["win_rate_pct"],
                         "buy_mean_net_return_pct": buy_stats["mean_return_pct"],
                         "buy_median_net_return_pct": buy_stats["median_return_pct"],
+                        "buy_mean_gross_return_pct": gross_stats["mean_return_pct"],
+                        "buy_mean_entry_fee_npr": (
+                            round(mean(by_type["buy_entry_fee_npr"]), 2)
+                            if by_type["buy_entry_fee_npr"] else None
+                        ),
+                        "buy_mean_exit_fee_npr": (
+                            round(mean(by_type["buy_exit_fee_npr"]), 2)
+                            if by_type["buy_exit_fee_npr"] else None
+                        ),
+                        "buy_mean_total_fee_npr": (
+                            round(mean(by_type["buy_total_fee_npr"]), 2)
+                            if by_type["buy_total_fee_npr"] else None
+                        ),
+                        "buy_mean_fee_drag_pct": (
+                            round(mean(by_type["buy_fee_drag_pct"]), 4)
+                            if by_type["buy_fee_drag_pct"] else None
+                        ),
                         "nepse_benchmark_samples": benchmark_stats["samples"],
                         "nepse_mean_return_pct": benchmark_stats["mean_return_pct"],
                         "mean_excess_vs_nepse_pct": excess_stats["mean_return_pct"],
@@ -456,11 +492,29 @@ class UniverseScoreValidationService:
                 benchmark_stats = self._summarize_returns(samples["benchmark"])
                 excess_stats = self._summarize_returns(samples["excess"])
                 sell_stats = self._summarize_returns(samples["sell_following"])
+                gross_stats = self._summarize_returns(samples["buy_gross"])
                 aggregate_horizons[key] = {
                     "buy_samples": buy_stats["samples"],
                     "buy_win_rate_pct": buy_stats["win_rate_pct"],
                     "buy_mean_net_return_pct": buy_stats["mean_return_pct"],
                     "buy_median_net_return_pct": buy_stats["median_return_pct"],
+                    "buy_mean_gross_return_pct": gross_stats["mean_return_pct"],
+                    "buy_mean_entry_fee_npr": (
+                        round(mean(samples["buy_entry_fee_npr"]), 2)
+                        if samples["buy_entry_fee_npr"] else None
+                    ),
+                    "buy_mean_exit_fee_npr": (
+                        round(mean(samples["buy_exit_fee_npr"]), 2)
+                        if samples["buy_exit_fee_npr"] else None
+                    ),
+                    "buy_mean_total_fee_npr": (
+                        round(mean(samples["buy_total_fee_npr"]), 2)
+                        if samples["buy_total_fee_npr"] else None
+                    ),
+                    "buy_mean_fee_drag_pct": (
+                        round(mean(samples["buy_fee_drag_pct"]), 4)
+                        if samples["buy_fee_drag_pct"] else None
+                    ),
                     "buy_std_dev_net_return_pct": buy_stats["std_dev_pct"],
                     "buy_profit_factor": buy_stats["profit_factor"],
                     "nepse_benchmark_samples": benchmark_stats["samples"],
@@ -598,8 +652,31 @@ class UniverseScoreValidationService:
                 "buy_entry": "Next recorded session open after a completed daily-close signal.",
                 "buy_exit": "Fixed horizon close at 5, 10 or 20 sessions from the signal date.",
                 "buy_costs": {
-                    "one_way_commission_rate": 0.005,
-                    "slippage_bps_per_side": 5.0,
+                    "model_version": NepalEquityTransactionCostModel.version,
+                    "reference_trade_notional_npr": float(
+                        VALIDATION_REFERENCE_TRADE_NOTIONAL_NPR
+                    ),
+                    "share_quantity": (
+                        "Whole shares are floored from NPR 100,000 reference notional "
+                        "using the slippage-adjusted next-session open."
+                    ),
+                    "broker_commission": (
+                        "Effective-dated NEPSE commission tier and minimum transaction "
+                        "charge, applied to each full BUY and SELL notional."
+                    ),
+                    "sebon_share_fee_rate": float(
+                        NepalEquityTransactionCostModel.sebon_fee_rate
+                    ),
+                    "dp_transfer_fee_npr": float(
+                        NepalEquityTransactionCostModel.dp_fixed_fee
+                    ),
+                    "dp_fee_applies_to": ["BUY", "SELL"],
+                    "slippage_bps_per_side": SLIPPAGE_BPS,
+                    "return_basis": (
+                        "(exit notional less SELL fees) / "
+                        "(entry notional plus BUY fees) - 1"
+                    ),
+                    "capital_gains_tax_included": False,
                 },
                 "cooldown": (
                     "Signals for the same stock and direction are spaced by at least 20 "
@@ -613,7 +690,7 @@ class UniverseScoreValidationService:
                     "This is an event-study of a frozen rules model, not a capital-constrained portfolio simulation.",
                     "The current active ordinary-share universe does not remove delisted-security survivorship bias.",
                     "Raw prices are not corporate-action adjusted; possible discontinuities are quarantined point-in-time.",
-                    "The illustrative cost assumptions must be reconciled with actual broker, exchange, SEBON, DP, tax and liquidity costs.",
+                    "The fee model excludes capital-gains tax and is not a substitute for broker contract notes or actual settlement charges.",
                     "Fold consistency and historical returns are not proof of future profitability.",
                 ],
             },
