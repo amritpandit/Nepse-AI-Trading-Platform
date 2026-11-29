@@ -25,6 +25,7 @@ from app.models.trade import Trade
 from app.services.data_quality_gate import DataQualityGate
 from app.services.feature import FeatureService
 from app.services.mlflow_tracking import mlflow_tracker
+from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,7 @@ class BacktestEngine:
     def __init__(
         self,
         initial_capital: Decimal = Decimal("1000000.00"),
-        commission_rate: Decimal = Decimal("0.005"),
+        commission_rate: Decimal | None = None,
         slippage_bps: Decimal = Decimal("5.0"),
         min_volume_threshold: int = 100,
         partial_fill_threshold: Decimal = Decimal("0.3"),
@@ -97,7 +98,10 @@ class BacktestEngine:
         data_quality_gate: DataQualityGate | None = None,
     ) -> None:
         self.initial_capital = initial_capital
+        # None selects the effective-dated NEPSE fee schedule. An explicit rate
+        # opts into legacy flat-commission mode for reproducibility.
         self.commission_rate = commission_rate
+        self.transaction_cost_model = NepalEquityTransactionCostModel()
         self.slippage_bps = slippage_bps
         self.min_volume_threshold = min_volume_threshold
         self.partial_fill_threshold = partial_fill_threshold
@@ -133,6 +137,14 @@ class BacktestEngine:
                 + strategy.name
                 + "|"
                 + strategy.version
+                + "|"
+                + self.fee_model_version
+                + "|"
+                + (
+                    str(self.commission_rate)
+                    if self.commission_rate is not None
+                    else "scheduled"
+                )
             ).encode()
         ).hexdigest()[:36]
 
@@ -217,19 +229,33 @@ class BacktestEngine:
                     if actual_qty <= 0:
                         continue
 
-                    cost = Decimal(str(actual_qty)) * actual_price
-                    transaction_cost = cost * self.commission_rate
-                    cost_with_commission = cost + transaction_cost
-                    if cash < cost_with_commission:
+                    actual_qty = self._max_affordable_buy_quantity(
+                        actual_qty,
+                        actual_price,
+                        Decimal(str(cash)),
+                        date_str,
+                    )
+                    if actual_qty <= 0:
                         continue
 
-                    cash -= cost_with_commission
+                    cost = Decimal(str(actual_qty)) * actual_price
+                    fee_breakdown = self._transaction_cost_breakdown(
+                        cost,
+                        date_str,
+                        "BUY",
+                    )
+                    cash -= cost + fee_breakdown["transaction_cost"]
                     positions[signal.symbol] = Position(
                         symbol=signal.symbol,
                         quantity=actual_qty,
                         entry_price=actual_price,
                         entry_date=date_str,
                         trailing_high=float(next_open),
+                    )
+                    executed_fill_rate = (
+                        Decimal(actual_qty) / Decimal(desired_qty)
+                        if desired_qty > 0
+                        else Decimal("0")
                     )
                     trades.append(
                         {
@@ -238,8 +264,12 @@ class BacktestEngine:
                             "quantity": float(actual_qty),
                             "price": float(actual_price),
                             "timestamp": f"{date_str}T09:00:00",
-                            "transaction_cost": float(transaction_cost),
-                            "fill_rate": float(fill_rate),
+                            "transaction_cost": float(fee_breakdown["transaction_cost"]),
+                            "broker_commission": float(fee_breakdown["broker_commission"]),
+                            "sebon_fee": float(fee_breakdown["sebon_fee"]),
+                            "dp_charge": float(fee_breakdown["dp_charge"]),
+                            "fee_model_version": fee_breakdown["model_version"],
+                            "fill_rate": float(executed_fill_rate),
                         }
                     )
                     pending_signals.remove(signal)
@@ -259,8 +289,12 @@ class BacktestEngine:
                         continue
 
                     proceeds = Decimal(str(actual_qty)) * exit_price
-                    transaction_cost = proceeds * self.commission_rate
-                    cash += proceeds - transaction_cost
+                    fee_breakdown = self._transaction_cost_breakdown(
+                        proceeds,
+                        date_str,
+                        "SELL",
+                    )
+                    cash += proceeds - fee_breakdown["transaction_cost"]
                     position.quantity -= actual_qty
                     trades.append(
                         {
@@ -269,7 +303,11 @@ class BacktestEngine:
                             "quantity": float(actual_qty),
                             "price": float(exit_price),
                             "timestamp": f"{date_str}T09:00:00",
-                            "transaction_cost": float(transaction_cost),
+                            "transaction_cost": float(fee_breakdown["transaction_cost"]),
+                            "broker_commission": float(fee_breakdown["broker_commission"]),
+                            "sebon_fee": float(fee_breakdown["sebon_fee"]),
+                            "dp_charge": float(fee_breakdown["dp_charge"]),
+                            "fee_model_version": fee_breakdown["model_version"],
                             "fill_rate": float(fill_rate),
                         }
                     )
@@ -366,7 +404,20 @@ class BacktestEngine:
 
         config_used = {
             "initial_capital": float(self.initial_capital),
-            "commission_rate": float(self.commission_rate),
+            "commission_rate": (
+                float(self.commission_rate)
+                if self.commission_rate is not None
+                else None
+            ),
+            "fee_model_version": self.fee_model_version,
+            "capital_gains_tax_included": False,
+            "return_basis": (
+                "net of broker commission, SEBON share transaction fee, DP transfer "
+                "charge on BUY and SELL transfers, and configured slippage; before CGT"
+                if self.commission_rate is None
+                else "legacy flat commission and slippage; separate SEBON/DP fees "
+                "and capital-gains tax are not included"
+            ),
             "slippage_bps": float(self.slippage_bps),
             "execution_delay_bars": self.execution_delay_bars,
             "symbols": symbols,
@@ -385,6 +436,116 @@ class BacktestEngine:
             **metric_fields,
         }
         return self._json_safe(result)
+
+    @property
+    def fee_model_version(self) -> str:
+        if self.commission_rate is not None:
+            return "legacy_flat_commission_v1"
+        return self.transaction_cost_model.version
+
+    def _transaction_cost_breakdown(
+        self,
+        notional: Decimal,
+        trade_date: str,
+        action: str,
+    ) -> dict[str, Any]:
+        """Calculate all modeled non-tax fees for one executed transfer."""
+        if notional <= 0:
+            return {
+                "broker_commission": Decimal("0.00"),
+                "sebon_fee": Decimal("0.00"),
+                "dp_charge": Decimal("0.00"),
+                "transaction_cost": Decimal("0.00"),
+                "commission_rate": Decimal("0.00"),
+                "model_version": self.fee_model_version,
+            }
+
+        if self.commission_rate is not None:
+            # Explicitly configured flat mode is retained for legacy reproducibility.
+            broker_commission = notional * self.commission_rate
+            return {
+                "broker_commission": broker_commission,
+                "sebon_fee": Decimal("0.00"),
+                "dp_charge": Decimal("0.00"),
+                "transaction_cost": broker_commission,
+                "commission_rate": self.commission_rate,
+                "model_version": self.fee_model_version,
+            }
+
+        calculated = self.transaction_cost_model.calculate(
+            notional,
+            date.fromisoformat(trade_date),
+            action,
+        )
+        return {
+            "broker_commission": calculated.broker_commission,
+            "sebon_fee": calculated.sebon_fee,
+            "dp_charge": calculated.dp_charge,
+            "transaction_cost": calculated.total,
+            "commission_rate": calculated.commission_rate,
+            "model_version": calculated.model_version,
+        }
+
+    def _max_affordable_buy_quantity(
+        self,
+        desired_quantity: int,
+        execution_price: Decimal,
+        available_cash: Decimal,
+        trade_date: str,
+    ) -> int:
+        """Find the largest affordable share quantity across non-monotonic fee bands.
+
+        Commission rates decrease at notional boundaries. Total buy cost can
+        therefore dip after a band transition, so a single binary search across
+        every quantity would not be valid. Cost is monotonic inside each band;
+        search each band separately and select the largest affordable quantity.
+        """
+        if desired_quantity <= 0 or execution_price <= 0 or available_cash <= 0:
+            return 0
+
+        if self.commission_rate is not None:
+            upper_notional_bounds = [Decimal("Infinity")]
+        else:
+            schedule = self.transaction_cost_model.schedule_for(
+                date.fromisoformat(trade_date)
+            )
+            upper_notional_bounds = [upper for upper, _rate in schedule.rates]
+
+        best_quantity = 0
+        first_quantity_in_band = 1
+        for upper_notional in upper_notional_bounds:
+            if upper_notional.is_infinite():
+                last_quantity_in_band = desired_quantity
+            else:
+                last_quantity_in_band = min(
+                    desired_quantity,
+                    int(upper_notional // execution_price),
+                )
+
+            if last_quantity_in_band >= first_quantity_in_band:
+                low = first_quantity_in_band - 1
+                high = last_quantity_in_band
+                while low < high:
+                    candidate = (low + high + 1) // 2
+                    notional = Decimal(candidate) * execution_price
+                    fees = self._transaction_cost_breakdown(
+                        notional,
+                        trade_date,
+                        "BUY",
+                    )["transaction_cost"]
+                    if notional + fees <= available_cash:
+                        low = candidate
+                    else:
+                        high = candidate - 1
+
+                if low >= first_quantity_in_band:
+                    best_quantity = max(best_quantity, low)
+
+            if last_quantity_in_band >= desired_quantity:
+                break
+            first_quantity_in_band = last_quantity_in_band + 1
+
+        return best_quantity
 
     def _get_trading_dates(
         self,
@@ -760,9 +921,15 @@ class BacktestService:
         A fresh engine is created for every run so one user's commission,
         slippage, capital or execution-delay settings cannot leak into another run.
         """
+        configured_commission = config.get("commission_rate")
+        commission_rate = (
+            Decimal(str(configured_commission))
+            if configured_commission is not None
+            else None
+        )
         return BacktestEngine(
             initial_capital=Decimal(str(config.get("initial_capital", 1000000.0))),
-            commission_rate=Decimal(str(config.get("commission_rate", 0.005))),
+            commission_rate=commission_rate,
             slippage_bps=Decimal(str(config.get("slippage_bps", 5.0))),
             execution_delay_bars=int(config.get("execution_delay_bars", 1)),
             data_quality_gate=DataQualityGate(session=session),
@@ -903,6 +1070,10 @@ class VectorizedBacktestEngine(BacktestEngine):
     ) -> None:
         self.initial_capital = initial_capital
         self.commission_rate = commission_rate
+        # This legacy vectorized path retains its required flat-commission setting.
+        # Keep a separately typed attribute because the scalar engine now allows None
+        # to select the effective-dated Nepal fee model.
+        self.vectorized_commission_rate: Decimal = commission_rate
         self.slippage_bps = slippage_bps
         self.min_volume_threshold = min_volume_threshold
         self.execution_delay_bars = execution_delay_bars
@@ -942,7 +1113,7 @@ class VectorizedBacktestEngine(BacktestEngine):
 
         config_used = {
             "initial_capital": float(self.initial_capital),
-            "commission_rate": float(self.commission_rate),
+            "commission_rate": float(self.vectorized_commission_rate),
             "slippage_bps": float(self.slippage_bps),
             "symbols": symbols,
             "start_date": start_date,
@@ -1149,7 +1320,7 @@ class VectorizedBacktestEngine(BacktestEngine):
 
                 if signal == "BUY" and symbol not in positions:
                     # Buy with commission and slippage
-                    cost = entry_price * (1 + self.commission_rate)
+                    cost = entry_price * (1 + self.vectorized_commission_rate)
                     qty = int(cash / float(entry_price))
                     if qty > 0 and cash >= float(cost * qty):
                         cash -= float(cost * qty)

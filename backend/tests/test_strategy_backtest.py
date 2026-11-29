@@ -1,7 +1,9 @@
 """Tests for Phase 5: Strategy and Backtesting MVP."""
 
+from collections.abc import Mapping
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 import polars as pl
 from app.models.benchmark import NEPSEIndex, SectorIndex
@@ -10,6 +12,7 @@ from app.models.stock import Stock
 from app.models.strategy import Strategy
 from app.models.trade import Trade
 from app.services.backtest import BacktestEngine, BacktestService, VectorizedBacktestEngine
+from app.services.data_quality_gate import DataQualityGate
 from app.services.benchmark import BenchmarkService
 from app.services.strategy import StrategyService
 from sqlalchemy import select
@@ -185,6 +188,106 @@ class TestBacktestEngine:
         result = engine._calculate_sharpe(returns)
         assert result is not None
         assert abs(result) > 0
+
+    def test_partial_sell_fills_preserve_residual_quantity_until_fully_closed(self) -> None:
+        dates = [
+            "2024-01-01",
+            "2024-01-02",
+            "2024-01-03",
+            "2024-01-04",
+            "2024-01-05",
+            "2024-01-06",
+            "2024-01-07",
+        ]
+        price_rows: dict[str, dict[str, Any]] = {}
+        for index, day in enumerate(dates):
+            open_price = Decimal("100") + Decimal(index)
+            price_rows[day] = {
+                "open": float(open_price),
+                "high": float(open_price + Decimal("2")),
+                "low": float(open_price - Decimal("1")),
+                "close": float(open_price),
+                "volume": 1000 if index == 1 else 100,
+            }
+
+        class AllowAllGate(DataQualityGate):
+            def assert_safe_for_backtest(self, symbol: str, date_str: str) -> None:
+                del symbol, date_str
+
+        class StubBacktestEngine(BacktestEngine):
+            def _get_trading_dates(
+                self,
+                start_date: str,
+                end_date: str,
+                symbols: list[str],
+            ) -> list[date]:
+                del start_date, end_date, symbols
+                return [date.fromisoformat(item) for item in dates]
+
+            def _get_price(self, symbol: str, date_str: str) -> dict[str, Any] | None:
+                del symbol
+                return price_rows.get(date_str)
+
+            def _get_features(
+                self,
+                symbol: str,
+                date_str: str,
+            ) -> dict[str, float | None]:
+                del symbol
+                return {"close": price_rows[date_str]["close"]}
+
+            def _should_enter(
+                self,
+                symbol: str,
+                date_str: str,
+                features: Mapping[str, float | None],
+                entry_rules: list[dict],
+            ) -> bool:
+                del symbol, features, entry_rules
+                return date_str == dates[0]
+
+            def _should_exit(
+                self,
+                symbol: str,
+                date_str: str,
+                features: Mapping[str, float | None],
+                exit_rules: list[dict],
+                position: Any,
+                price_row: dict[str, Any] | None = None,
+            ) -> bool:
+                del symbol, features, exit_rules, position, price_row
+                return date_str >= dates[2]
+
+        strategy = Strategy(
+            name="partial-exit-accounting",
+            version="test",
+            config={"entry_rules": [], "exit_rules": [], "risk_rules": []},
+        )
+        engine = StubBacktestEngine(
+            initial_capital=Decimal("1000000"),
+            slippage_bps=Decimal("0"),
+            min_volume_threshold=1,
+            data_quality_gate=AllowAllGate(),
+        )
+
+        result = engine.run(strategy, ["TEST"], dates[0], dates[-1])
+        sell_trades = [
+            trade for trade in result["trades"] if trade["action"] == "SELL"
+        ]
+        sell_quantities = [int(trade["quantity"]) for trade in sell_trades]
+
+        assert sell_quantities == [30, 30, 28, 12]
+        assert sum(sell_quantities) == 100
+        assert all(quantity > 0 for quantity in sell_quantities)
+        assert all(trade["fill_rate"] <= 1.0 for trade in sell_trades)
+        assert all(
+            trade["fee_model_version"].startswith("nepse_equity_costs_v1:")
+            for trade in result["trades"]
+        )
+        assert all(trade["transaction_cost"] > 0 for trade in result["trades"])
+        final_point = result["equity_curve"][-1]
+        assert final_point["positions_value"] == Decimal("0")
+        assert final_point["equity"] == final_point["cash"]
 
 
 class TestStrategyBacktestApi:
@@ -400,3 +503,12 @@ class TestBacktestExecutionConfig:
         assert engine.commission_rate == Decimal("0.003")
         assert engine.slippage_bps == Decimal("12")
         assert engine.execution_delay_bars == 2
+
+    def test_service_defaults_to_effective_dated_nepal_fee_model(
+        self,
+        db_session: Session,
+    ) -> None:
+        engine = BacktestService(session=db_session)._get_engine(db_session, {})
+
+        assert engine.commission_rate is None
+        assert engine.fee_model_version == "nepse_equity_costs_v1"

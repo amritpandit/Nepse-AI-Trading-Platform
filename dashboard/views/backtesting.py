@@ -115,13 +115,33 @@ def page_backtesting():
         help="Starting portfolio value",
     )
 
-    commission = st.sidebar.number_input(
-        "Commission Rate",
-        step=0.0001,
-        min_value=0.0,
-        key="bt_commission",
-        help="Transaction cost as decimal (0.005 = 0.5%)",
+    fee_model = st.sidebar.selectbox(
+        "Transaction Cost Model",
+        options=["Nepal effective-dated fees", "Legacy flat commission"],
+        index=0,
+        key="bt_fee_model",
+        help=(
+            "The default uses trade-date-specific broker commission, SEBON fee and "
+            "DP transfer charges. Choose legacy mode only to reproduce older tests."
+        ),
     )
+    commission: float | None
+    if fee_model == "Legacy flat commission":
+        commission = float(
+            st.sidebar.number_input(
+                "Legacy flat commission rate",
+                step=0.0001,
+                min_value=0.0,
+                key="bt_commission",
+                help="Legacy commission-only override as a decimal (0.005 = 0.5%).",
+            )
+        )
+    else:
+        commission = None
+        st.sidebar.caption(
+            "Using the effective-dated Nepal fee schedule. The preset commission "
+            "value is ignored; slippage and execution delay still apply."
+        )
 
     slippage = st.sidebar.number_input(
         "Slippage (bps)",
@@ -201,7 +221,7 @@ def page_backtesting():
                     "start_date": start_date_str,
                     "end_date": end_date_str,
                     "initial_capital": float(initial_capital),
-                    "commission_rate": float(commission),
+                    "commission_rate": commission,
                     "slippage_bps": float(slippage),
                     "execution_delay_bars": int(execution_delay),
                 },
@@ -311,7 +331,7 @@ def page_backtesting():
                 "start_date": start_date_str,
                 "end_date": end_date_str,
                 "initial_capital": float(initial_capital),
-                "commission_rate": float(commission),
+                "commission_rate": commission,
                 "slippage_bps": float(slippage),
                 "execution_delay_bars": int(execution_delay),
             },
@@ -325,8 +345,15 @@ def page_backtesting():
                 st.error(f"❌ Backtest failed: {e}")
                 return
 
-        # Extract results
+        # Extract results and preserve the execution-cost basis alongside performance.
         metrics, equity_curve, trades = _extract_backtest_components(result)
+        engine_result = _safe_dict(result.get("metrics"))
+        executed_config = _safe_dict(engine_result.get("config"))
+        if executed_config:
+            st.caption(
+                f"Cost model: {executed_config.get('fee_model_version', 'unavailable')} · "
+                f"{executed_config.get('return_basis', 'Return basis unavailable')}"
+            )
 
         # Performance metrics
         st.subheader("📊 Performance Metrics")
