@@ -700,3 +700,103 @@ def test_import_batch_audit_persists_recovery_and_freshness_context(
     assert run.summary["download_error_symbols"] == []
     assert run.summary["source_date_unavailable_symbols"] == ["BBB"]
     assert run.summary["source_latest_index_date"] == "2026-11-27"
+
+
+def test_source_diagnostics_use_successful_latest_retry(
+    db_session: Session,
+) -> None:
+    stock = Stock(
+        symbol="RETRY",
+        name="Retry Recovery Company",
+        sector="Hydropower",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    db_session.add(stock)
+    db_session.flush()
+    db_session.add(
+        Price(
+            stock_id=stock.id,
+            date=date(2026, 11, 27),
+            open=100,
+            high=105,
+            low=98,
+            close=103,
+            volume=1000,
+        )
+    )
+    earlier = AutomationRun(
+        job_type="market_data_import",
+        status="failed",
+        run_key="retry-audit-test",
+        batch_offset=0,
+        started_at=datetime(2026, 11, 28, 10, 0, tzinfo=UTC),
+        completed_at=datetime(2026, 11, 28, 10, 1, tzinfo=UTC),
+        summary={"source_latest_index_date": "2026-11-27"},
+    )
+    later = AutomationRun(
+        job_type="market_data_import",
+        status="success",
+        run_key="retry-audit-test",
+        batch_offset=0,
+        started_at=datetime(2026, 11, 28, 10, 2, tzinfo=UTC),
+        completed_at=datetime(2026, 11, 28, 10, 3, tzinfo=UTC),
+        summary={"source_latest_index_date": "2026-11-27"},
+    )
+    db_session.add_all([earlier, later])
+    db_session.flush()
+    db_session.add_all(
+        [
+            IngestionLog(
+                source="nepal-market-data",
+                status="failed",
+                records_fetched=0,
+                records_inserted=0,
+                records_rejected=0,
+                started_at=datetime(2026, 11, 28, 10, 0, tzinfo=UTC),
+                completed_at=datetime(2026, 11, 28, 10, 1, tzinfo=UTC),
+                errors=json.dumps(
+                    {
+                        "audit_version": 3,
+                        "automation_run_id": earlier.id,
+                        "catalogue_symbols": ["RETRY"],
+                        "processed_symbols": [],
+                        "source_latest_dates": {},
+                        "download_errors": [
+                            {"symbol": "RETRY", "error": "download_failed"}
+                        ],
+                    }
+                ),
+            ),
+            IngestionLog(
+                source="nepal-market-data",
+                status="success",
+                records_fetched=5,
+                records_inserted=1,
+                records_rejected=0,
+                started_at=datetime(2026, 11, 28, 10, 2, tzinfo=UTC),
+                completed_at=datetime(2026, 11, 28, 10, 3, tzinfo=UTC),
+                errors=json.dumps(
+                    {
+                        "audit_version": 3,
+                        "automation_run_id": later.id,
+                        "catalogue_symbols": ["RETRY"],
+                        "processed_symbols": ["RETRY"],
+                        "source_latest_dates": {"RETRY": "2026-11-27"},
+                        "download_errors": [],
+                    }
+                ),
+            ),
+        ]
+    )
+    db_session.commit()
+
+    result = research_routes._source_catalogue_diagnostics(db_session)
+
+    assert result["import_complete"] is True
+    assert result["batch_count"] == 2
+    assert result["successful_batches"] == 1
+    assert result["failed_batches"] == 0
+    assert result["processed_symbols"] == 1
+    assert result["download_error_count"] == 0
+    assert result["status_counts"]["current"] == 1
