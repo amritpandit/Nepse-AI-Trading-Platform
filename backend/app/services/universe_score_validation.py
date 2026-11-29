@@ -367,6 +367,8 @@ class UniverseScoreValidationService:
             folds_with_20d_samples = 0
             buy_triggers = 0
             sell_triggers = 0
+            unsupported_fee_schedule_events = 0
+            reference_size_rejections = 0
 
             for fold_index in range(folds):
                 fold_start = initial_end + (test_sessions * fold_index) // folds
@@ -389,6 +391,18 @@ class UniverseScoreValidationService:
                     cooldown_sell_index=last_sell_index,
                     point_in_time_discontinuity=True,
                     include_raw_returns=True,
+                )
+                validation_assumptions = validation.get("assumptions", {})
+                validation_assumptions = (
+                    validation_assumptions
+                    if isinstance(validation_assumptions, dict)
+                    else {}
+                )
+                unsupported_fee_schedule_events += int(
+                    validation_assumptions.get("unsupported_fee_schedule_events", 0) or 0
+                )
+                reference_size_rejections += int(
+                    validation_assumptions.get("reference_size_rejections", 0) or 0
                 )
                 sample_payload = validation.get("sample_returns", {})
                 sample_payload = sample_payload if isinstance(sample_payload, dict) else {}
@@ -479,6 +493,12 @@ class UniverseScoreValidationService:
                         "history_available_through": fold_input[-1].date.isoformat(),
                         "buy_triggers": int(validation.get("buy_trigger_count", 0) or 0),
                         "sell_triggers": int(validation.get("sell_trigger_count", 0) or 0),
+                        "unsupported_fee_schedule_events": int(
+                            validation_assumptions.get("unsupported_fee_schedule_events", 0) or 0
+                        ),
+                        "reference_size_rejections": int(
+                            validation_assumptions.get("reference_size_rejections", 0) or 0
+                        ),
                         "horizons": fold_horizons,
                         "warning": validation.get("warning"),
                     }
@@ -560,6 +580,8 @@ class UniverseScoreValidationService:
                     "completed_folds": completed_folds,
                     "buy_trigger_count": buy_triggers,
                     "sell_trigger_count": sell_triggers,
+                    "unsupported_fee_schedule_events": unsupported_fee_schedule_events,
+                    "reference_size_rejections": reference_size_rejections,
                     "folds_with_20d_samples": folds_with_20d_samples,
                     "positive_excess_folds_20d": positive_excess_folds,
                     "walk_forward_evidence": evidence,
@@ -633,6 +655,12 @@ class UniverseScoreValidationService:
             "fold_count": folds,
             "initial_train_fraction": initial_train_fraction,
             "latest_price_date_in_cohort": latest_price_date,
+            "unsupported_fee_schedule_events": sum(
+                item.get("unsupported_fee_schedule_events", 0) for item in results
+            ),
+            "reference_size_rejections": sum(
+                item.get("reference_size_rejections", 0) for item in results
+            ),
             "results": results,
             "cross_symbol_summary": cross_symbol_summary,
             "methodology": {
