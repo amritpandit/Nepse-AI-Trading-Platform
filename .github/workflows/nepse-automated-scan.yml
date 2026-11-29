@@ -120,7 +120,7 @@ jobs:
           def import_batch(params: dict) -> dict:
               """Refresh OIDC credentials and tolerate the API's rolling deployment."""
               url = f"{base}/research/automation/import-batch"
-              for attempt in range(4):
+              for attempt in range(6):
                   headers = automation_headers()
                   try:
                       response = requests.post(
