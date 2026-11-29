@@ -794,7 +794,8 @@ def test_source_diagnostics_use_successful_latest_retry(
     result = research_routes._source_catalogue_diagnostics(db_session)
 
     assert result["import_complete"] is True
-    assert result["batch_count"] == 2
+    assert result["batch_count"] == 1
+    assert result["import_attempt_count"] == 2
     assert result["successful_batches"] == 1
     assert result["failed_batches"] == 0
     assert result["processed_symbols"] == 1
