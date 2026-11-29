@@ -19,7 +19,6 @@ def _count(value: Any) -> int:
         return 0
 
 
-
 def _percentage(value: Any) -> float | None:
     try:
         number = float(value)
