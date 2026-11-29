@@ -163,7 +163,7 @@ def test_expanding_walk_forward_uses_three_ordered_non_overlapping_test_folds(
         assert stock_result["validation_status"] == "evaluated"
         folds = stock_result["folds"]
         assert [item["fold"] for item in folds] == [1, 2, 3]
-        for previous, current in zip(folds, folds[1:]):
+        for previous, current in zip(folds[:-1], folds[1:], strict=True):
             assert previous["test_end_date"] < current["test_start_date"]
             assert previous["initial_history_end"] < current["test_start_date"]
         assert set(stock_result["horizons"]) == {"5", "10", "20"}
