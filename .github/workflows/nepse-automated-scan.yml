@@ -120,7 +120,7 @@ jobs:
           def import_batch(params: dict) -> dict:
               """Refresh OIDC credentials and tolerate the API's rolling deployment."""
               url = f"{base}/research/automation/import-batch"
-              for attempt in range(6):
+              for attempt in range(4):
                   headers = automation_headers()
                   try:
                       response = requests.post(
@@ -389,7 +389,6 @@ jobs:
           python - <<'PY'
           import os
           import time
-          from datetime import date
           
           import requests
           
@@ -406,14 +405,14 @@ jobs:
                   response = requests.get(
                       f"{base}/research/automation/history",
                       params={"limit": 500},
-                      timeout=30,
+                      timeout=15,
                   )
-                  if response.status_code in {429, 500, 502, 503, 504} and attempt < 5:
+                  if response.status_code in {429, 500, 502, 503, 504} and attempt < 3:
                       retry_after = response.headers.get("Retry-After")
                       try:
                           delay = max(1, min(int(float(retry_after)), 60))
                       except (TypeError, ValueError):
-                          delay = min(10 * (attempt + 1), 50)
+                          delay = min(10 * (attempt + 1), 30)
                       print(
                           {
                               "audit_history_retry": attempt + 1,
@@ -435,9 +434,10 @@ jobs:
                   break
               except (requests.RequestException, ValueError) as exc:
                   audit_error = type(exc).__name__
-                  if attempt < 5:
-                      time.sleep(min(10 * (attempt + 1), 50))
+                  if attempt < 3:
+                      time.sleep(min(10 * (attempt + 1), 30))
           
+          history_unavailable = records is None
           records = records or []
           imports = [row for row in records if row.get("job_type") == "market_data_import"]
           scans = [row for row in records if row.get("job_type") == "signal_scan"]
@@ -496,9 +496,12 @@ jobs:
               "",
           ]
           
-          if records is None:
-              # Kept for defensive clarity; records is normalized below.
-              lines.extend(["**Audit history unavailable.**", ""])
+          if history_unavailable:
+              lines.extend([
+                  f"**Audit history could not be retrieved** ({audit_error or 'unknown error'}).",
+                  "The workflow result above remains authoritative.",
+                  "",
+              ])
           elif audit_error and not records:
               lines.extend([
                   f"**Audit history could not be retrieved** ({audit_error}). "
