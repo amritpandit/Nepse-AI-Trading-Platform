@@ -158,3 +158,56 @@ def test_validation_run_history_is_scoped_to_authenticated_user(
 
     detail = client.get(f"/research/validation/universe/runs/{row.id}")
     assert detail.status_code == 404
+
+
+
+def test_walk_forward_run_persists_method_and_fold_parameters(
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = _sample_result()
+    sample["validation_method"] = "expanding_walk_forward_fixed_rule"
+    sample["fold_count"] = 3
+
+    def fake_walk_forward(
+        self,
+        *,
+        sector: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        min_samples: int = 5,
+        folds: int = 3,
+        initial_train_fraction: float = 0.50,
+    ) -> dict:
+        del self
+        assert (sector, limit, offset, min_samples, folds, initial_train_fraction) == (
+            "Commercial Bank", 10, 20, 5, 3, 0.50
+        )
+        return sample
+
+    monkeypatch.setattr(
+        research_routes.UniverseScoreValidationService,
+        "walk_forward",
+        fake_walk_forward,
+    )
+    response = client.post(
+        "/research/validation/universe/walk-forward/runs",
+        params={
+            "sector": "Commercial Bank",
+            "limit": 10,
+            "offset": 20,
+            "min_samples": 5,
+            "folds": 3,
+            "initial_train_fraction": 0.50,
+        },
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "success"
+    assert payload["validation_method"] == "expanding_walk_forward_fixed_rule"
+    row = db_session.get(ResearchValidationRun, payload["run_id"])
+    assert row is not None
+    assert row.parameters["validation_method"] == "expanding_walk_forward_fixed_rule"
+    assert row.parameters["folds"] == 3
+    assert row.parameters["initial_train_fraction"] == 0.50
