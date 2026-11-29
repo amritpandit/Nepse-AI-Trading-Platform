@@ -159,6 +159,12 @@ def test_expanding_walk_forward_uses_three_ordered_non_overlapping_test_folds(
     assert result["symbols_analyzed"] == 2
     assert result["methodology"]["portfolio_simulation"] is False
     assert result["methodology"]["model_training"].startswith("The score model is a frozen")
+    assert result["methodology"]["buy_costs"]["model_version"] == "nepse_equity_costs_v1"
+    assert result["methodology"]["buy_costs"]["reference_trade_notional_npr"] == 100000.0
+    assert result["methodology"]["buy_costs"]["dp_fee_applies_to"] == ["BUY", "SELL"]
+    assert result["methodology"]["buy_costs"]["capital_gains_tax_included"] is False
+    assert isinstance(result["unsupported_fee_schedule_events"], int)
+    assert isinstance(result["reference_size_rejections"], int)
     for stock_result in result["results"]:
         assert stock_result["completed_folds"] == 3
         assert stock_result["validation_status"] == "evaluated"
