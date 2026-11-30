@@ -459,7 +459,7 @@ def page_backtesting():
         st.caption(
             f"Portfolio risk policy: {policy_source.replace('_', ' ')} · "
             f"new entries capped at {participation:.0f}% of observed daily volume. "
-            "Metrics are gross of no additional tax unless specified in the fee-model basis."
+            "Performance reflects the selected transaction-cost model and excludes capital-gains tax."
         )
 
         st.divider()
