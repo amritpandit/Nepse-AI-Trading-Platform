@@ -226,7 +226,7 @@ class BacktestEngine:
                     portfolio = {
                         "cash": float(cash),
                         "equity": float(equity_now),
-                        "price": float(next_open),
+                        "price": float(actual_price),
                         "initial_capital": float(self.initial_capital),
                         "positions": {s: p for s, p in positions.items()},
                     }
