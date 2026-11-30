@@ -55,7 +55,11 @@ def _run_engine(
             "exit_rules": [
                 {"rule": "rsi_exit_long", "params": {"threshold": 70}}
             ],
-            "risk_rules": [],
+            # This fixture isolates execution timing and partial exits; the separate
+            # default-risk tests verify the normal 10% position-size policy.
+            "risk_rules": [
+                {"rule": "max_position_size", "params": {"max_pct": 0.20}}
+            ],
         },
     )
     return engine.run(
