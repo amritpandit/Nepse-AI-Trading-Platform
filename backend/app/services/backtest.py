@@ -133,7 +133,7 @@ class BacktestEngine:
         trades: list[dict[str, Any]] = []
         pending_signals: list[PendingSignal] = []
         applied_risk_rules = self._effective_risk_rules(
-            strategy.config.get("risk_rules", [])
+            strategy.config.get("risk_rules") or []
         )
 
         # Deterministic backtest ID: stable hash of the inputs so repeated runs
