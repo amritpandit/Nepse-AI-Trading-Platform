@@ -402,6 +402,66 @@ def page_backtesting():
             else "N/A",
         )
 
+        st.subheader("Portfolio Allocation & Risk")
+        allocation_cols = st.columns(3)
+        average_invested = metrics.get("average_invested_pct")
+        allocation_cols[0].metric(
+            "Average Capital Invested",
+            (
+                f"{_safe_float(average_invested) * 100:.1f}%"
+                if average_invested is not None
+                else "N/A"
+            ),
+            help="Average daily marked-to-market holdings value divided by portfolio equity.",
+        )
+        average_cash = metrics.get("average_cash_pct")
+        allocation_cols[1].metric(
+            "Average Cash",
+            (
+                f"{_safe_float(average_cash) * 100:.1f}%"
+                if average_cash is not None
+                else "N/A"
+            ),
+            help="Average daily cash balance divided by portfolio equity.",
+        )
+        allocation_cols[2].metric(
+            "Gross Turnover",
+            f"{_safe_float(metrics.get('turnover_ratio')):.2f}x",
+            help="Total BUY and SELL traded notional divided by average portfolio equity.",
+        )
+
+        risk_cols = st.columns(3)
+        sortino = metrics.get("sortino_ratio")
+        risk_cols[0].metric(
+            "Sortino Ratio",
+            f"{_safe_float(sortino):.2f}" if sortino is not None else "N/A",
+            help="Annualized return divided by downside deviation; zero minimum acceptable return.",
+        )
+        risk_cols[1].metric(
+            "Peak Concurrent Positions",
+            _safe_int(metrics.get("max_open_positions_observed")),
+            help="Maximum number of holdings open at the same time in the simulation.",
+        )
+        max_single_exposure = metrics.get("max_single_stock_exposure_pct")
+        risk_cols[2].metric(
+            "Peak Single-stock Exposure",
+            (
+                f"{_safe_float(max_single_exposure) * 100:.1f}%"
+                if max_single_exposure is not None
+                else "N/A"
+            ),
+            help="Largest marked-to-market weight of any one holding on any session.",
+        )
+        policy_source = str(executed_config.get("risk_policy_source", "unavailable"))
+        participation = _safe_float(
+            executed_config.get("max_entry_volume_participation_pct"), 10.0
+        )
+        st.caption(
+            f"Portfolio risk policy: {policy_source.replace('_', ' ')} · "
+            f"new entries capped at {participation:.0f}% of observed daily volume. "
+            "Performance reflects the selected transaction-cost model and excludes capital-gains tax."
+        )
+
         st.divider()
 
         fig_equity: go.Figure | None = None

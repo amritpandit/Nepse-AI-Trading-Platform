@@ -55,7 +55,11 @@ def _run_engine(
             "exit_rules": [
                 {"rule": "rsi_exit_long", "params": {"threshold": 70}}
             ],
-            "risk_rules": [],
+            # This fixture isolates execution timing and partial exits; the separate
+            # default-risk tests verify the normal 10% position-size policy.
+            "risk_rules": [
+                {"rule": "max_position_size", "params": {"max_pct": 0.20}}
+            ],
         },
     )
     return engine.run(
@@ -250,3 +254,144 @@ def test_backtest_snapshots_persist_holdings_detail(db_session: Session) -> None
     assert snapshot is not None
     assert snapshot.positions["NABIL"]["quantity"] == 5
     assert snapshot.positions["NABIL"]["unrealized_pnl"] == 50.0
+
+
+def test_default_portfolio_risk_rules_apply_when_strategy_has_no_rules() -> None:
+    engine = BacktestEngine(initial_capital=Decimal("1000000"))
+    rules = engine._effective_risk_rules([])
+
+    assert {rule["rule"] for rule in rules} == {
+        "max_position_size",
+        "single_stock_exposure",
+        "max_open_positions",
+        "cash_reserve",
+    }
+    sized = engine._check_risk(
+        {
+            "cash": 1000000.0,
+            "equity": 1000000.0,
+            "initial_capital": 1000000.0,
+            "price": 100.0,
+            "positions": {},
+        },
+        rules,
+        "NABIL",
+    )
+    assert sized["max_quantity"] == 1000
+
+    full_portfolio = engine._check_risk(
+        {
+            "cash": 500000.0,
+            "equity": 1000000.0,
+            "initial_capital": 1000000.0,
+            "price": 100.0,
+            "positions": {f"STOCK{i}": object() for i in range(5)},
+        },
+        rules,
+        "NABIL",
+    )
+    assert full_portfolio["max_quantity"] == 0
+
+    reserve_protected = engine._check_risk(
+        {
+            "cash": 100000.0,
+            "equity": 1000000.0,
+            "initial_capital": 1000000.0,
+            "price": 100.0,
+            "positions": {},
+        },
+        rules,
+        "NABIL",
+    )
+    assert reserve_protected["max_quantity"] == 0
+
+
+def test_custom_portfolio_rule_overrides_only_its_default() -> None:
+    engine = BacktestEngine()
+    rules = engine._effective_risk_rules(
+        [{"rule": "max_position_size", "params": {"max_pct": 0.05}}]
+    )
+
+    assert len(rules) == 4
+    assert next(rule for rule in rules if rule["rule"] == "max_position_size")[
+        "params"
+    ]["max_pct"] == 0.05
+    assert {rule["rule"] for rule in rules} == {
+        "max_position_size",
+        "single_stock_exposure",
+        "max_open_positions",
+        "cash_reserve",
+    }
+
+
+def test_portfolio_metrics_include_allocation_turnover_and_closed_lots() -> None:
+    engine = BacktestEngine(initial_capital=Decimal("1000"))
+    equity_curve = [
+        {
+            "date": "2024-01-01",
+            "equity": 1000.0,
+            "cash": 800.0,
+            "positions_value": 200.0,
+            "positions": {"AAA": {"market_value": 200.0}},
+        },
+        {
+            "date": "2024-01-02",
+            "equity": 1100.0,
+            "cash": 700.0,
+            "positions_value": 400.0,
+            "positions": {
+                "AAA": {"market_value": 200.0},
+                "BBB": {"market_value": 200.0},
+            },
+        },
+    ]
+    trades = [
+        {
+            "symbol": "AAA",
+            "action": "BUY",
+            "quantity": 2,
+            "price": 100.0,
+            "transaction_cost": 0.0,
+            "timestamp": "2024-01-02T09:00:00",
+        },
+        {
+            "symbol": "AAA",
+            "action": "SELL",
+            "quantity": 2,
+            "price": 110.0,
+            "transaction_cost": 0.0,
+            "timestamp": "2024-01-03T09:00:00",
+        },
+    ]
+
+    metrics = engine._calculate_metrics(equity_curve, trades)
+
+    assert metrics["observed_sessions"] == 2
+    assert metrics["average_equity"] == 1050.0
+    assert metrics["market_exposure_pct"] == 1.0
+    assert metrics["initial_equity"] == 1000.0
+    assert metrics["final_equity"] == 1100.0
+    assert metrics["net_profit"] == 100.0
+    assert metrics["total_return"] == 0.1
+    assert metrics["closed_round_trips"] == 1
+    assert metrics["winning_round_trips"] == 1
+    assert metrics["realized_net_pnl"] == 20.0
+    assert metrics["total_traded_notional"] == 420.0
+    assert metrics["turnover_ratio"] == 0.4
+    assert metrics["max_open_positions_observed"] == 2
+    assert metrics["max_single_stock_exposure_pct"] == 0.2
+    assert metrics["average_cash_pct"] == 0.718182
+    assert metrics["average_invested_pct"] == 0.281818
+    assert metrics["max_invested_pct"] == 0.363636
+    assert metrics["sortino_ratio"] is None
+
+
+def test_sortino_ratio_uses_downside_deviation_only() -> None:
+    engine = BacktestEngine()
+
+    ratio = engine._calculate_sortino([0.02, -0.01, 0.01])
+
+    assert ratio is not None
+    assert ratio > 0
+    assert engine._calculate_sortino([]) is None
+    assert engine._calculate_sortino([0.01, 0.02]) is None
