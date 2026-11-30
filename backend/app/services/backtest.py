@@ -884,7 +884,6 @@ class BacktestEngine:
 
         return {
             "observed_sessions": len(equity_curve),
-            "average_equity": round(average_equity, 2),
             "market_exposure_pct": (
                 round(
                     sum(1 for value in invested_percentages if value > 0)
