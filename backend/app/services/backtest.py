@@ -232,7 +232,10 @@ class BacktestEngine:
                     }
                     risk_result = self._check_risk(portfolio, risk_rules, signal.symbol)
                     max_qty = int(risk_result["max_quantity"])
-                    desired_qty = min(max_qty, volume // 10)
+                    desired_qty = min(
+                        max_qty,
+                        int(volume * DEFAULT_MAX_VOLUME_PARTICIPATION_PCT),
+                    )
                     if desired_qty <= 0:
                         continue
 
@@ -817,7 +820,13 @@ class BacktestEngine:
         sharpe = self._calculate_sharpe(returns) if returns else None
         sortino = self._calculate_sortino(returns) if returns else None
         annualized_volatility = (
-            float(np.std(np.asarray(returns, dtype=float)) * np.sqrt(252))
+            float(
+                np.std(
+                    np.asarray(returns, dtype=float),
+                    ddof=1 if len(returns) > 1 else 0,
+                )
+                * np.sqrt(252)
+            )
             if returns
             else None
         )
@@ -854,8 +863,38 @@ class BacktestEngine:
         closed_pnls = self._round_trip_pnls(trades)
         realized_net_pnl = sum(closed_pnls, Decimal("0"))
         winning_round_trips = sum(1 for pnl in closed_pnls if pnl > 0)
+        average_cash_pct = (
+            float(np.mean(cash_percentages)) if cash_percentages else None
+        )
+        average_invested_pct = (
+            float(np.mean(invested_percentages)) if invested_percentages else None
+        )
+        average_win = (
+            float(np.mean([pnl for pnl in closed_pnls if pnl > 0]))
+            if winning_round_trips
+            else None
+        )
+        losing_round_trips = [pnl for pnl in closed_pnls if pnl < 0]
+        average_loss = (
+            float(np.mean(losing_round_trips)) if losing_round_trips else None
+        )
+        expectancy = (
+            float(realized_net_pnl / len(closed_pnls)) if closed_pnls else 0.0
+        )
 
         return {
+            "observed_sessions": len(equity_curve),
+            "average_equity": round(average_equity, 2),
+            "market_exposure_pct": (
+                round(
+                    sum(1 for value in invested_percentages if value > 0)
+                    / len(equity_curve),
+                    6,
+                )
+                if equity_curve
+                else 0.0
+            ),
+            "average_equity": round(average_equity, 2),
             "initial_equity": round(initial_equity, 2),
             "final_equity": round(final_equity, 2),
             "net_profit": round(final_equity - initial_equity, 2),
@@ -876,17 +915,27 @@ class BacktestEngine:
             "calmar_ratio": round(calmar, 4) if calmar is not None else None,
             "win_rate": self._calculate_win_rate(trades),
             "profit_factor": self._calculate_profit_factor(trades),
-            "expectancy": self._calculate_expectancy(trades),
+            "expectancy": round(expectancy, 4),
+            "average_win": round(average_win, 4) if average_win is not None else None,
+            "average_loss": round(average_loss, 4) if average_loss is not None else None,
+            "expectancy_return_pct": (
+                round(expectancy / average_equity, 6)
+                if average_equity > 0
+                else 0.0
+            ),
             "total_traded_notional": round(traded_notional, 2),
             "turnover_ratio": round(turnover_ratio, 6),
             "average_cash_pct": (
-                round(float(np.mean(cash_percentages)), 6)
-                if cash_percentages
-                else None
+                round(average_cash_pct, 6) if average_cash_pct is not None else None
             ),
             "average_invested_pct": (
-                round(float(np.mean(invested_percentages)), 6)
-                if invested_percentages
+                round(average_invested_pct, 6)
+                if average_invested_pct is not None
+                else None
+            ),
+            "average_exposure_pct": (
+                round(average_invested_pct, 6)
+                if average_invested_pct is not None
                 else None
             ),
             "max_invested_pct": (
