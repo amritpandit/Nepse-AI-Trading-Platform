@@ -362,6 +362,9 @@ def test_portfolio_metrics_include_allocation_turnover_and_closed_lots() -> None
 
     metrics = engine._calculate_metrics(equity_curve, trades)
 
+    assert metrics["observed_sessions"] == 2
+    assert metrics["average_equity"] == 1050.0
+    assert metrics["market_exposure_pct"] == 1.0
     assert metrics["initial_equity"] == 1000.0
     assert metrics["final_equity"] == 1100.0
     assert metrics["net_profit"] == 100.0
