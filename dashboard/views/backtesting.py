@@ -408,7 +408,7 @@ def page_backtesting():
         allocation_cols[0].metric(
             "Average Capital Invested",
             (
-                _format_percentage(_safe_float(average_invested) * 100)
+                f"{_safe_float(average_invested) * 100:.1f}%"
                 if average_invested is not None
                 else "N/A"
             ),
@@ -418,7 +418,7 @@ def page_backtesting():
         allocation_cols[1].metric(
             "Average Cash",
             (
-                _format_percentage(_safe_float(average_cash) * 100)
+                f"{_safe_float(average_cash) * 100:.1f}%"
                 if average_cash is not None
                 else "N/A"
             ),
@@ -446,7 +446,7 @@ def page_backtesting():
         risk_cols[2].metric(
             "Peak Single-stock Exposure",
             (
-                _format_percentage(_safe_float(max_single_exposure) * 100)
+                f"{_safe_float(max_single_exposure) * 100:.1f}%"
                 if max_single_exposure is not None
                 else "N/A"
             ),
