@@ -869,14 +869,22 @@ class BacktestEngine:
         average_invested_pct = (
             float(np.mean(invested_percentages)) if invested_percentages else None
         )
+        winning_pnls = [pnl for pnl in closed_pnls if pnl > 0]
         average_win = (
-            float(np.mean([pnl for pnl in closed_pnls if pnl > 0]))
+            float(
+                sum(winning_pnls, Decimal("0")) / Decimal(winning_round_trips)
+            )
             if winning_round_trips
             else None
         )
         losing_round_trips = [pnl for pnl in closed_pnls if pnl < 0]
         average_loss = (
-            float(np.mean(losing_round_trips)) if losing_round_trips else None
+            float(
+                sum(losing_round_trips, Decimal("0"))
+                / Decimal(len(losing_round_trips))
+            )
+            if losing_round_trips
+            else None
         )
         expectancy = (
             float(realized_net_pnl / len(closed_pnls)) if closed_pnls else 0.0
