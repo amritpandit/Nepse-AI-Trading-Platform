@@ -35,6 +35,15 @@ DEFAULT_MAX_POSITION_SIZE_PCT = 0.1  # max 10 % of equity per position
 DEFAULT_SINGLE_STOCK_EXPOSURE_PCT = 0.2  # max 20 % of equity in one symbol
 DEFAULT_MAX_OPEN_POSITIONS = 5  # max concurrent positions
 DEFAULT_CASH_RESERVE_PCT = 0.1  # reserve 10 % of initial capital
+DEFAULT_MAX_VOLUME_PARTICIPATION_PCT = 0.10  # cap new entries at 10 % of daily volume
+
+# Applied when a strategy has no explicit rule for a portfolio control.
+DEFAULT_RISK_RULES: tuple[dict[str, Any], ...] = (
+    {"rule": "max_position_size", "params": {"max_pct": DEFAULT_MAX_POSITION_SIZE_PCT}},
+    {"rule": "single_stock_exposure", "params": {"max_pct": DEFAULT_SINGLE_STOCK_EXPOSURE_PCT}},
+    {"rule": "max_open_positions", "params": {"max_count": DEFAULT_MAX_OPEN_POSITIONS}},
+    {"rule": "cash_reserve", "params": {"reserve_pct": DEFAULT_CASH_RESERVE_PCT}},
+)
 
 # ── Exit-signal defaults ────────────────────────────────────────────
 DEFAULT_TAKE_PROFIT_TARGET = 0.1  # 10 % return triggers take-profit
@@ -123,6 +132,9 @@ class BacktestEngine:
         equity_curve: list[dict[str, Any]] = []
         trades: list[dict[str, Any]] = []
         pending_signals: list[PendingSignal] = []
+        applied_risk_rules = self._effective_risk_rules(
+            strategy.config.get("risk_rules", [])
+        )
 
         # Deterministic backtest ID: stable hash of the inputs so repeated runs
         # with the same config produce the same ID (required for determinism tests).
@@ -197,7 +209,7 @@ class BacktestEngine:
                         continue
 
                     actual_price = self._apply_slippage(Decimal(str(next_open)), "buy")
-                    risk_rules = strategy.config.get("risk_rules", [])
+                    risk_rules = applied_risk_rules
 
                     # Portfolio equity = cash + mark-to-market value of open positions.
                     # Risk caps are sized against equity, not residual cash.
@@ -420,6 +432,15 @@ class BacktestEngine:
             ),
             "slippage_bps": float(self.slippage_bps),
             "execution_delay_bars": self.execution_delay_bars,
+            "risk_rules": applied_risk_rules,
+            "risk_policy_source": (
+                "strategy_config"
+                if strategy.config.get("risk_rules")
+                else "safe_defaults"
+            ),
+            "max_entry_volume_participation_pct": (
+                DEFAULT_MAX_VOLUME_PARTICIPATION_PCT * 100
+            ),
             "symbols": symbols,
             "start_date": start_date,
             "end_date": end_date,
@@ -699,6 +720,19 @@ class BacktestEngine:
 
         return False
 
+    @staticmethod
+    def _effective_risk_rules(risk_rules: list[dict]) -> list[dict]:
+        """Apply safe portfolio defaults while allowing explicit per-rule overrides."""
+        configured_rule_types = {
+            rule.get("rule") for rule in risk_rules if isinstance(rule, dict)
+        }
+        default_rules = [
+            {"rule": rule["rule"], "params": dict(rule["params"])}
+            for rule in DEFAULT_RISK_RULES
+            if rule["rule"] not in configured_rule_types
+        ]
+        return default_rules + list(risk_rules)
+
     def _check_risk(
         self,
         portfolio: dict[str, Any],
@@ -756,37 +790,123 @@ class BacktestEngine:
         self, equity_curve: list[dict[str, Any]], trades: list[dict[str, Any]]
     ) -> dict[str, Any]:
         if not equity_curve:
-            return {"total_trades": 0, "total_return": 0, "equity_curve": []}
+            return {
+                "total_trades": 0,
+                "total_return": 0,
+                "equity_curve": [],
+                "trades": trades,
+            }
 
         total_trades = len(trades)
-        initial_equity = equity_curve[0]["equity"]
-        final_equity = equity_curve[-1]["equity"]
-
+        initial_equity = float(self.initial_capital)
+        final_equity = float(equity_curve[-1]["equity"])
         total_return = (
-            float((final_equity - initial_equity) / initial_equity) if initial_equity > 0 else 0
+            (final_equity - initial_equity) / initial_equity
+            if initial_equity > 0
+            else 0.0
         )
 
-        returns = []
-        for i in range(1, len(equity_curve)):
-            prev = equity_curve[i - 1]["equity"]
-            curr = equity_curve[i]["equity"]
-            if prev > 0:
-                returns.append(float((curr - prev) / prev))
-
+        equity_values = [float(point["equity"]) for point in equity_curve]
+        returns = [
+            (equity_values[index] - equity_values[index - 1]) / equity_values[index - 1]
+            for index in range(1, len(equity_values))
+            if equity_values[index - 1] > 0
+        ]
         max_drawdown = self._calculate_max_drawdown(equity_curve)
+        annualized_return = self._calculate_annualized_return(equity_curve)
         sharpe = self._calculate_sharpe(returns) if returns else None
+        sortino = self._calculate_sortino(returns) if returns else None
+        annualized_volatility = (
+            float(np.std(np.asarray(returns, dtype=float)) * np.sqrt(252))
+            if returns
+            else None
+        )
+        calmar = annualized_return / max_drawdown if max_drawdown > 0 else None
+
+        average_equity = float(np.mean(equity_values)) if equity_values else 0.0
+        traded_notional = sum(
+            abs(float(trade.get("quantity", 0)) * float(trade.get("price", 0)))
+            for trade in trades
+        )
+        turnover_ratio = traded_notional / average_equity if average_equity > 0 else 0.0
+
+        cash_percentages: list[float] = []
+        invested_percentages: list[float] = []
+        open_position_counts: list[int] = []
+        single_stock_exposures: list[float] = []
+        for point in equity_curve:
+            equity = float(point.get("equity", 0) or 0)
+            cash = float(point.get("cash", 0) or 0)
+            positions_value = float(point.get("positions_value", 0) or 0)
+            positions = point.get("positions") or {}
+            if equity > 0:
+                cash_percentages.append(cash / equity)
+                invested_percentages.append(positions_value / equity)
+                if isinstance(positions, Mapping):
+                    for position in positions.values():
+                        if isinstance(position, Mapping):
+                            market_value = float(position.get("market_value", 0) or 0)
+                            single_stock_exposures.append(market_value / equity)
+            open_position_counts.append(
+                len(positions) if isinstance(positions, Mapping) else 0
+            )
+
+        closed_pnls = self._round_trip_pnls(trades)
+        realized_net_pnl = sum(closed_pnls, Decimal("0"))
+        winning_round_trips = sum(1 for pnl in closed_pnls if pnl > 0)
 
         return {
+            "initial_equity": round(initial_equity, 2),
+            "final_equity": round(final_equity, 2),
+            "net_profit": round(final_equity - initial_equity, 2),
             "total_trades": total_trades,
+            "closed_round_trips": len(closed_pnls),
+            "winning_round_trips": winning_round_trips,
+            "realized_net_pnl": round(float(realized_net_pnl), 2),
             "total_return": round(total_return, 6),
-            "annualized_return": round(
-                self._calculate_annualized_return(equity_curve), 6
+            "annualized_return": round(annualized_return, 6),
+            "annualized_volatility": (
+                round(annualized_volatility, 6)
+                if annualized_volatility is not None
+                else None
             ),
             "max_drawdown": round(max_drawdown, 6),
             "sharpe_ratio": round(sharpe, 4) if sharpe is not None else None,
+            "sortino_ratio": round(sortino, 4) if sortino is not None else None,
+            "calmar_ratio": round(calmar, 4) if calmar is not None else None,
             "win_rate": self._calculate_win_rate(trades),
             "profit_factor": self._calculate_profit_factor(trades),
             "expectancy": self._calculate_expectancy(trades),
+            "total_traded_notional": round(traded_notional, 2),
+            "turnover_ratio": round(turnover_ratio, 6),
+            "average_cash_pct": (
+                round(float(np.mean(cash_percentages)), 6)
+                if cash_percentages
+                else None
+            ),
+            "average_invested_pct": (
+                round(float(np.mean(invested_percentages)), 6)
+                if invested_percentages
+                else None
+            ),
+            "max_invested_pct": (
+                round(max(invested_percentages), 6)
+                if invested_percentages
+                else None
+            ),
+            "average_open_positions": (
+                round(float(np.mean(open_position_counts)), 4)
+                if open_position_counts
+                else 0.0
+            ),
+            "max_open_positions_observed": (
+                max(open_position_counts) if open_position_counts else 0
+            ),
+            "max_single_stock_exposure_pct": (
+                round(max(single_stock_exposures), 6)
+                if single_stock_exposures
+                else None
+            ),
             "equity_curve": equity_curve,
             "trades": trades,
         }
@@ -837,6 +957,17 @@ class BacktestEngine:
         if std_ret == 0:
             return 0.0
         return float(mean_ret / std_ret * (252**0.5))
+
+    def _calculate_sortino(self, returns: list[float]) -> float | None:
+        """Annualized Sortino ratio using a zero daily minimum acceptable return."""
+        if not returns:
+            return None
+        arr = np.asarray(returns, dtype=float)
+        downside = np.minimum(arr, 0.0)
+        downside_deviation = float(np.sqrt(np.mean(np.square(downside))))
+        if downside_deviation == 0:
+            return None
+        return float(np.mean(arr) / downside_deviation * np.sqrt(252))
 
     def _round_trip_pnls(self, trades: list[dict[str, Any]]) -> list[Decimal]:
         """Match BUYs and SELLs chronologically per symbol (FIFO) into closed round-trips.
