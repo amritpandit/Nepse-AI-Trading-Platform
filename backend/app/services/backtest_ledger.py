@@ -91,16 +91,18 @@ def _normalize_fills(
         details = detail_queues[key].popleft() if detail_queues[key] else {}
         quantity = int(row.quantity)
         price = _decimal(row.price)
+        # Keep the higher-precision immutable execution record when present;
+        # the Numeric(18, 4) column is a compatibility copy for older consumers.
         transaction_cost = (
-            _decimal(row.transaction_cost)
-            if row.transaction_cost is not None
-            else _decimal(details.get("transaction_cost"))
+            _decimal(details.get("transaction_cost"))
+            if details.get("transaction_cost") is not None
+            else _decimal(row.transaction_cost)
         )
         notional = price * quantity
         fill_rate = (
-            _decimal(row.fill_rate)
-            if row.fill_rate is not None
-            else _decimal(details.get("fill_rate"), Decimal("1"))
+            _decimal(details.get("fill_rate"))
+            if details.get("fill_rate") is not None
+            else _decimal(row.fill_rate, Decimal("1"))
         )
         fills.append(
             {
