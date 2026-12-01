@@ -282,6 +282,11 @@ def test_saved_backtest_history_and_ledger_api(db_session: Session, client) -> N
     )
     db_session.commit()
 
+    saved_run_response = client.get(f"/strategies/backtests/{backtest.id}")
+    assert saved_run_response.status_code == 200
+    saved_trade = saved_run_response.json()["metrics"]["trades"][0]
+    assert saved_trade["transaction_cost"] == 10.123456
+
     history_response = client.get("/strategies/backtests/history")
     assert history_response.status_code == 200
     history = history_response.json()
