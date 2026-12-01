@@ -639,7 +639,10 @@ class BacktestLedgerService:
                 .where(Trade.backtest_id == backtest_id)
                 .order_by(Trade.timestamp.asc(), Trade.id.asc())
             ).all()
-            fills = _normalize_fills(rows, backtest.metrics or {})
+            typed_rows: list[tuple[Trade, str]] = [
+                (row[0], row[1]) for row in rows
+            ]
+            fills = _normalize_fills(typed_rows, backtest.metrics or {})
             snapshot_rows = session.scalars(
                 sa.select(PortfolioSnapshot)
                 .where(PortfolioSnapshot.backtest_id == backtest_id)
