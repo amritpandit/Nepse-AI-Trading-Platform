@@ -480,9 +480,6 @@ def build_backtest_ledger(
         )
     for open_lot in open_lots:
         stats = symbol_stats[str(open_lot["symbol"])]
-        stats["open_quantity"] = (
-            _decimal(stats.get("open_quantity")) + _decimal(open_lot["quantity_remaining"])
-        )
         stats["unrealized_net_pnl"] = (
             _decimal(stats.get("unrealized_net_pnl"))
             + _decimal(open_lot["unrealized_net_pnl"])
