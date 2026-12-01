@@ -20,6 +20,8 @@ from common import (
     _strategy_label,
     _valid_strategies,
     compare_benchmark,
+    load_backtest_history,
+    load_backtest_ledger,
     load_strategies,
     load_strategy_evaluations,
     render_table,
@@ -28,15 +30,304 @@ from common import (
 )
 
 
+def _render_backtest_ledger(ledger: dict[str, Any], key_prefix: str) -> None:
+    """Render the persisted fill/lot ledger and equity-to-P&L reconciliation."""
+    summary = _safe_dict(ledger.get("summary"))
+    st.caption(
+        f"Saved backtest #{ledger.get('backtest_id')} · "
+        f"as of {summary.get('latest_snapshot_date') or 'no portfolio snapshots'} · "
+        f"Fee model: {summary.get('fee_model_version') or 'legacy/unknown'}"
+    )
+
+    columns = st.columns(4)
+    columns[0].metric(
+        "Realized Net P&L",
+        _format_currency(_safe_float(summary.get("realized_net_pnl"))),
+        help="FIFO-matched closed lots after allocated entry and exit transaction costs.",
+    )
+    columns[1].metric(
+        "Unrealized Net P&L",
+        _format_currency(_safe_float(summary.get("unrealized_net_pnl"))),
+        help="Open inventory marked to the latest saved snapshot, less remaining entry fees.",
+    )
+    columns[2].metric(
+        "Total Transaction Costs",
+        _format_currency(_safe_float(summary.get("total_transaction_costs"))),
+        help="All persisted BUY and SELL transaction costs in this backtest.",
+    )
+    columns[3].metric(
+        "Closed / Open Lots",
+        f"{_safe_int(summary.get('closed_lots'))} / {_safe_int(summary.get('open_lots'))}",
+        help="FIFO-matched closed lot slices and remaining open inventory lots.",
+    )
+
+    unmatched = _safe_float(summary.get("unmatched_sell_quantity"))
+    if unmatched > 0:
+        st.warning(
+            f"Ledger review required: {_safe_int(unmatched)} SELL shares did not match an earlier BUY fill."
+        )
+
+    symbol_rows = _safe_list(ledger.get("symbol_attribution"))
+    st.subheader("Contribution by Stock")
+    if symbol_rows:
+        symbol_columns = [
+            "symbol",
+            "closed_lots",
+            "closed_quantity",
+            "realized_net_pnl",
+            "unrealized_net_pnl",
+            "open_quantity",
+            "remaining_entry_fees",
+        ]
+        symbol_frame = pd.DataFrame(symbol_rows)
+        symbol_frame = symbol_frame[
+            [column for column in symbol_columns if column in symbol_frame.columns]
+        ].rename(
+            columns={
+                "symbol": "Symbol",
+                "closed_lots": "Closed lots",
+                "closed_quantity": "Closed shares",
+                "realized_net_pnl": "Realized net P&L (Rs.)",
+                "unrealized_net_pnl": "Unrealized net P&L (Rs.)",
+                "open_quantity": "Open shares",
+                "remaining_entry_fees": "Unallocated entry fees (Rs.)",
+            }
+        )
+        render_table(
+            symbol_frame,
+            key=f"{key_prefix}_symbols",
+            name=f"backtest_{ledger.get('backtest_id')}_symbol_attribution",
+            height=240,
+        )
+    else:
+        st.info("No executed stock fills are saved for this backtest.")
+
+    st.subheader("FIFO Closed Lots")
+    closed_rows = _safe_list(ledger.get("closed_lots"))
+    closed_columns = [
+        "symbol",
+        "entry_date",
+        "exit_date",
+        "quantity",
+        "entry_price",
+        "exit_price",
+        "gross_pnl",
+        "entry_fee",
+        "exit_fee",
+        "net_pnl",
+        "net_return_pct",
+        "result",
+    ]
+    if closed_rows:
+        closed_frame = pd.DataFrame(closed_rows)
+        closed_frame = closed_frame[
+            [column for column in closed_columns if column in closed_frame.columns]
+        ].rename(
+            columns={
+                "symbol": "Symbol",
+                "entry_date": "Entry date",
+                "exit_date": "Exit date",
+                "quantity": "Matched shares",
+                "entry_price": "Entry price",
+                "exit_price": "Exit price",
+                "gross_pnl": "Gross P&L (Rs.)",
+                "entry_fee": "Entry fee (Rs.)",
+                "exit_fee": "Exit fee (Rs.)",
+                "net_pnl": "Net P&L (Rs.)",
+                "net_return_pct": "Net return",
+                "result": "Result",
+            }
+        )
+        render_table(
+            closed_frame,
+            key=f"{key_prefix}_closed",
+            name=f"backtest_{ledger.get('backtest_id')}_closed_lots",
+            height=320,
+        )
+    else:
+        st.info("No SELL fills have closed a FIFO lot yet.")
+
+    st.subheader("Open Inventory")
+    open_rows = _safe_list(ledger.get("open_lots"))
+    if open_rows:
+        open_frame = pd.DataFrame(open_rows)
+        render_table(
+            open_frame,
+            key=f"{key_prefix}_open",
+            name=f"backtest_{ledger.get('backtest_id')}_open_lots",
+            height=240,
+        )
+    else:
+        st.info("No open lots remain at the latest saved snapshot.")
+
+    st.subheader("Daily Portfolio P&L Attribution")
+    daily_rows = _safe_list(ledger.get("daily_attribution"))
+    if daily_rows:
+        daily_frame = pd.DataFrame(daily_rows)
+        if "date" in daily_frame.columns:
+            daily_frame["date"] = pd.to_datetime(daily_frame["date"])
+            daily_frame = daily_frame.sort_values("date")
+            fig = go.Figure()
+            fig.add_trace(
+                go.Scatter(
+                    x=daily_frame["date"],
+                    y=daily_frame["equity"],
+                    mode="lines",
+                    name="Portfolio equity",
+                )
+            )
+            fig.update_layout(
+                title="Saved portfolio equity",
+                xaxis_title="NEPSE session",
+                yaxis_title="Equity (Rs.)",
+                hovermode="x unified",
+            )
+            st.plotly_chart(fig, use_container_width=True)
+        review_count = sum(
+            1 for row in daily_rows if row.get("reconciliation_status") != "balanced"
+        )
+        if review_count:
+            st.warning(
+                f"{review_count} session(s) have P&L-to-equity differences above Rs.0.05. "
+                "Review missing fills, snapshots or legacy fee metadata."
+            )
+        else:
+            st.success(
+                f"Daily attribution reconciles to equity changes within Rs.0.05 "
+                f"for all {_safe_int(ledger.get('daily_attribution_total'))} saved session(s) shown."
+            )
+        daily_columns = [
+            "date",
+            "equity",
+            "cash",
+            "positions_value",
+            "realized_net_pnl",
+            "unrealized_net_pnl",
+            "attributed_net_pnl",
+            "equity_change",
+            "reconciliation_difference",
+            "reconciliation_status",
+        ]
+        daily_frame = daily_frame[
+            [column for column in daily_columns if column in daily_frame.columns]
+        ].rename(
+            columns={
+                "date": "Date",
+                "equity": "Equity (Rs.)",
+                "cash": "Cash (Rs.)",
+                "positions_value": "Holdings (Rs.)",
+                "realized_net_pnl": "Realized net P&L (Rs.)",
+                "unrealized_net_pnl": "Unrealized net P&L (Rs.)",
+                "attributed_net_pnl": "Attributed net P&L (Rs.)",
+                "equity_change": "Equity change (Rs.)",
+                "reconciliation_difference": "Reconciliation difference (Rs.)",
+                "reconciliation_status": "Reconciliation",
+            }
+        )
+        render_table(
+            daily_frame,
+            key=f"{key_prefix}_daily",
+            name=f"backtest_{ledger.get('backtest_id')}_daily_attribution",
+            height=320,
+        )
+    else:
+        st.info("No daily portfolio snapshots are saved for this run.")
+    pagination = _safe_dict(ledger.get("pagination"))
+    if pagination.get("daily_attribution_truncated"):
+        st.caption(
+            f"Showing the latest {_safe_int(pagination.get('snapshot_limit'))} snapshots. "
+            "The API retains the total session count for longer historical runs."
+        )
+    if pagination.get("has_more_fills") or pagination.get("has_more_closed_lots"):
+        st.caption(
+            "This ledger page is partial. Increase the API limit or offset to inspect older fills and closed lots."
+        )
+
+
 def page_backtesting():
     """Backtest execution and results visualization."""  # type: ignore[annotation-unchecked]
 
     st.header("🧪 Backtest & Analysis")
 
     strategies = _valid_strategies(load_strategies())
+    saved_backtests = load_backtest_history(limit=50)
+
+    with st.expander("🗂️ Saved Portfolio Backtests", expanded=False):
+        if saved_backtests:
+            history_columns = [
+                "id",
+                "strategy_name",
+                "strategy_version",
+                "created_at",
+                "start_date",
+                "end_date",
+                "final_equity",
+                "net_profit",
+                "total_return",
+                "max_drawdown",
+                "trade_fills",
+            ]
+            history_frame = pd.DataFrame(saved_backtests)
+            history_frame = history_frame[
+                [column for column in history_columns if column in history_frame.columns]
+            ].rename(
+                columns={
+                    "id": "Backtest ID",
+                    "strategy_name": "Strategy",
+                    "strategy_version": "Version",
+                    "created_at": "Created",
+                    "start_date": "From",
+                    "end_date": "To",
+                    "final_equity": "Final equity (Rs.)",
+                    "net_profit": "Net profit (Rs.)",
+                    "total_return": "Return",
+                    "max_drawdown": "Max drawdown",
+                    "trade_fills": "Fills",
+                }
+            )
+            render_table(
+                history_frame,
+                key="saved_backtest_history",
+                name="saved_backtest_history",
+                height=260,
+            )
+            saved_ids = [
+                _safe_int(item.get("id"), -1)
+                for item in saved_backtests
+                if _safe_int(item.get("id"), -1) > 0
+            ]
+            selected_saved_id = st.selectbox(
+                "Open a saved backtest ledger",
+                options=saved_ids,
+                format_func=lambda value: next(
+                    (
+                        f"#{value} · {item.get('strategy_name', 'Strategy')} · "
+                        f"{item.get('created_at', '')}"
+                        for item in saved_backtests
+                        if _safe_int(item.get("id"), -1) == value
+                    ),
+                    f"Backtest #{value}",
+                ),
+                key="saved_backtest_ledger_id",
+            )
+            if st.button("Load saved FIFO ledger", key="saved_backtest_ledger_load"):
+                loaded_ledger = load_backtest_ledger(selected_saved_id)
+                if loaded_ledger:
+                    st.session_state["saved_backtest_ledger"] = loaded_ledger
+                    st.session_state["saved_backtest_ledger_id_loaded"] = selected_saved_id
+                else:
+                    st.error("Could not load this saved backtest ledger.")
+            cached_ledger = st.session_state.get("saved_backtest_ledger")
+            cached_ledger_id = _safe_int(
+                st.session_state.get("saved_backtest_ledger_id_loaded"), -1
+            )
+            if isinstance(cached_ledger, dict) and cached_ledger_id == selected_saved_id:
+                _render_backtest_ledger(cached_ledger, "saved_ledger")
+        else:
+            st.info("No saved portfolio backtests are available yet.")
 
     if not strategies:
-        st.warning("No strategies available. Create one first.")
+        st.warning("No strategies available. Saved backtest history remains accessible above.")
         return
 
     strategy_ids = [_safe_int(strategy.get("id"), -1) for strategy in strategies]
@@ -536,14 +827,26 @@ def page_backtesting():
 
         st.divider()
 
-        # Trades table — searchable + exportable (§3.3 inline actions).
-        st.subheader("📋 Trade Details")
-        render_table(
-            pd.DataFrame(trades),
-            key="bt_trades",
-            name="trades",
-            empty_msg="No trades executed.",
+        # Reopen the persisted ledger so the visible record matches what was saved.
+        st.subheader("📒 Persisted FIFO Trade Ledger")
+        current_backtest_id = _safe_int(result.get("backtest_id"), -1)
+        persisted_ledger = (
+            load_backtest_ledger(current_backtest_id)
+            if current_backtest_id > 0
+            else None
         )
+        if persisted_ledger:
+            _render_backtest_ledger(persisted_ledger, "current_ledger")
+        else:
+            st.warning(
+                "The persisted ledger could not be loaded. Showing the raw fills returned by the backtest."
+            )
+            render_table(
+                pd.DataFrame(trades),
+                key="bt_trades",
+                name="trades",
+                empty_msg="No trades executed.",
+            )
 
         st.divider()
 

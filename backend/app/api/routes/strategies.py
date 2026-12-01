@@ -6,16 +6,18 @@ import sqlalchemy as sa
 from app.core.security import get_current_user
 from app.db.session import get_db
 from app.models.backtest import Backtest
+from app.models.strategy import Strategy
 from app.models.user import User
 from app.schemas.strategy import (
     BacktestCreate,
     BenchmarkCompareRequest,
     StrategyCreate,
-    StrategyEvaluationCreate,
     StrategyDetailResponse,
+    StrategyEvaluationCreate,
     StrategyResponse,
 )
 from app.services.backtest import BacktestService
+from app.services.backtest_ledger import BacktestLedgerService
 from app.services.benchmark import BenchmarkService
 from app.services.strategy import StrategyService
 from app.services.strategy_evaluation import StrategyEvaluationService
@@ -144,6 +146,92 @@ def list_strategy_evaluations(
 ) -> list[dict]:
     service = StrategyEvaluationService(session=db)
     return service.list_evaluations(limit=limit)
+
+
+@router.get("/backtests/history")
+def list_backtest_history(
+    db: DbSession,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    """List saved backtest runs newest first, without rerunning any simulation."""
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="offset must be non-negative")
+
+    rows = db.execute(
+        sa.select(Backtest, Strategy.name, Strategy.version)
+        .join(Strategy, Strategy.id == Backtest.strategy_id)
+        .order_by(Backtest.created_at.desc(), Backtest.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    history: list[dict] = []
+    for backtest, strategy_name, strategy_version in rows:
+        saved = backtest.metrics if isinstance(backtest.metrics, dict) else {}
+        nested = saved.get("metrics")
+        metrics = nested if isinstance(nested, dict) else saved
+        saved_trades = saved.get("trades")
+        saved_trade_count = len(saved_trades) if isinstance(saved_trades, list) else 0
+        effective_config = saved.get("config")
+        run_config = effective_config if isinstance(effective_config, dict) else backtest.config
+        history.append(
+            {
+                "id": backtest.id,
+                "strategy_id": backtest.strategy_id,
+                "strategy_name": strategy_name,
+                "strategy_version": strategy_version,
+                "created_at": (
+                    backtest.created_at.isoformat() if backtest.created_at else None
+                ),
+                "start_date": run_config.get("start_date"),
+                "end_date": run_config.get("end_date"),
+                "initial_equity": metrics.get(
+                    "initial_equity", backtest.config.get("initial_capital")
+                ),
+                "final_equity": metrics.get("final_equity"),
+                "net_profit": metrics.get("net_profit"),
+                "total_return": metrics.get("total_return"),
+                "annualized_return": metrics.get("annualized_return"),
+                "max_drawdown": metrics.get("max_drawdown"),
+                "sharpe_ratio": metrics.get("sharpe_ratio"),
+                "trade_fills": metrics.get("total_trades", saved_trade_count),
+                "closed_round_trips": metrics.get("closed_round_trips"),
+                "fee_model_version": run_config.get("fee_model_version"),
+            }
+        )
+    return history
+
+
+@router.get("/backtests/{backtest_id}/ledger")
+def get_backtest_ledger(
+    backtest_id: int,
+    db: DbSession,
+    limit: int = 500,
+    offset: int = 0,
+    snapshot_limit: int = 500,
+) -> dict:
+    """Return persisted fills, FIFO closed/open lots and daily P&L reconciliation."""
+    if limit < 1 or limit > 1000:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 1000")
+    if offset < 0:
+        raise HTTPException(status_code=422, detail="offset must be non-negative")
+    if snapshot_limit < 1 or snapshot_limit > 1000:
+        raise HTTPException(
+            status_code=422,
+            detail="snapshot_limit must be between 1 and 1000",
+        )
+
+    ledger = BacktestLedgerService(session=db).get_ledger(
+        backtest_id,
+        limit=limit,
+        offset=offset,
+        snapshot_limit=snapshot_limit,
+    )
+    if ledger is None:
+        raise HTTPException(status_code=404, detail="Backtest not found")
+    return ledger
 
 
 @router.get("/backtests/{backtest_id}")
