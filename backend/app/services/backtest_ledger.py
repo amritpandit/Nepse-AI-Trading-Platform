@@ -136,19 +136,19 @@ def _normalize_fills(
                 "price": _float(price),
                 "timestamp": _timestamp_key(row.timestamp),
                 "gross_notional": _float(notional),
-                "transaction_cost": _float(transaction_cost),
+                "transaction_cost": _float(transaction_cost, 8),
                 "broker_commission": (
-                    _float(_decimal(details["broker_commission"]))
+                    _float(_decimal(details["broker_commission"]), 8)
                     if details.get("broker_commission") is not None
                     else None
                 ),
                 "sebon_fee": (
-                    _float(_decimal(details["sebon_fee"]))
+                    _float(_decimal(details["sebon_fee"]), 8)
                     if details.get("sebon_fee") is not None
                     else None
                 ),
                 "dp_charge": (
-                    _float(_decimal(details["dp_charge"]))
+                    _float(_decimal(details["dp_charge"]), 8)
                     if details.get("dp_charge") is not None
                     else None
                 ),
@@ -158,7 +158,7 @@ def _normalize_fills(
                     -notional - transaction_cost
                     if str(row.action).upper() == "BUY"
                     else notional - transaction_cost
-                ),
+                , 8),
             }
         )
     return sorted(fills, key=lambda item: (item["timestamp"], item["fill_id"]))
@@ -224,9 +224,9 @@ def _apply_fill(
                 "entry_notional": _float(entry_notional),
                 "exit_notional": _float(price * matched),
                 "gross_pnl": _float(gross_pnl),
-                "entry_fee": _float(entry_fee),
-                "exit_fee": _float(exit_fee),
-                "total_fees": _float(entry_fee + exit_fee),
+                "entry_fee": _float(entry_fee, 8),
+                "exit_fee": _float(exit_fee, 8),
+                "total_fees": _float(entry_fee + exit_fee, 8),
                 "net_pnl": _float(net_pnl),
                 "gross_return_pct": (
                     _float(gross_pnl / entry_notional, 6)
@@ -296,7 +296,7 @@ def _mark_inventory(
                     "entry_price": _float(entry_price),
                     "mark_price": _float(mark),
                     "market_value": _float(mark * quantity),
-                    "entry_fee_remaining": _float(entry_fee_remaining),
+                    "entry_fee_remaining": _float(entry_fee_remaining, 8),
                     "unrealized_gross_pnl": _float(gross),
                     "unrealized_net_pnl": _float(gross - entry_fee_remaining),
                 }
@@ -533,7 +533,7 @@ def build_backtest_ledger(
                     _decimal(stats.get("unrealized_net_pnl"))
                 ),
                 "remaining_entry_fees": _float(
-                    _decimal(stats.get("remaining_entry_fees"))
+                    _decimal(stats.get("remaining_entry_fees")), 8
                 ),
             }
         )
@@ -577,13 +577,13 @@ def build_backtest_ledger(
         "expectancy": _float(expectancy),
         "realized_gross_pnl": _float(realized_gross),
         "realized_net_pnl": _float(realized_net),
-        "realized_fees": _float(realized_fees),
+        "realized_fees": _float(realized_fees, 8),
         "unrealized_gross_pnl": _float(gross_unrealized),
         "unrealized_net_pnl": _float(gross_unrealized - remaining_entry_fees),
-        "remaining_entry_fees": _float(remaining_entry_fees),
-        "buy_fees": _float(buy_fees),
-        "sell_fees": _float(sell_fees),
-        "total_transaction_costs": _float(buy_fees + sell_fees),
+        "remaining_entry_fees": _float(remaining_entry_fees, 8),
+        "buy_fees": _float(buy_fees, 8),
+        "sell_fees": _float(sell_fees, 8),
+        "total_transaction_costs": _float(buy_fees + sell_fees, 8),
         "total_traded_notional": _float(total_notional),
         "turnover_ratio": _float(
             _decimal(metric_values.get("turnover_ratio")), 6
