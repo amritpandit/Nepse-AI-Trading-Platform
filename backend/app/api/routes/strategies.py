@@ -172,6 +172,8 @@ def list_backtest_history(
         saved = backtest.metrics if isinstance(backtest.metrics, dict) else {}
         nested = saved.get("metrics")
         metrics = nested if isinstance(nested, dict) else saved
+        saved_trades = saved.get("trades")
+        saved_trade_count = len(saved_trades) if isinstance(saved_trades, list) else 0
         effective_config = saved.get("config")
         run_config = effective_config if isinstance(effective_config, dict) else backtest.config
         history.append(
@@ -194,9 +196,7 @@ def list_backtest_history(
                 "annualized_return": metrics.get("annualized_return"),
                 "max_drawdown": metrics.get("max_drawdown"),
                 "sharpe_ratio": metrics.get("sharpe_ratio"),
-                "trade_fills": metrics.get(
-                    "total_trades", len(saved.get("trades", []))
-                ),
+                "trade_fills": metrics.get("total_trades", saved_trade_count),
                 "closed_round_trips": metrics.get("closed_round_trips"),
                 "fee_model_version": run_config.get("fee_model_version"),
             }
