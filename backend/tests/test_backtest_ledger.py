@@ -196,7 +196,7 @@ def test_fifo_ledger_preserves_multiple_entry_lots_and_paginates() -> None:
     assert ledger["summary"]["unmatched_sell_quantity"] == 0.0
     assert ledger["open_lots"][0]["entry_fill_id"] == 2
     assert ledger["open_lots"][0]["quantity_remaining"] == 8.0
-    assert ledger["open_lots"][0]["remaining_entry_fee"] == 8.8
+    assert ledger["open_lots"][0]["entry_fee_remaining"] == 8.8
 
 
 def test_saved_backtest_history_and_ledger_api(db_session: Session, client) -> None:
