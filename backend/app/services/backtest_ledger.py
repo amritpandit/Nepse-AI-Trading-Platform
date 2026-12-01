@@ -155,10 +155,13 @@ def _normalize_fills(
                 "fee_model_version": details.get("fee_model_version"),
                 "fill_rate": _float(fill_rate, 6),
                 "cash_flow": _float(
-                    -notional - transaction_cost
-                    if str(row.action).upper() == "BUY"
-                    else notional - transaction_cost
-                , 8),
+                    (
+                        -notional - transaction_cost
+                        if str(row.action).upper() == "BUY"
+                        else notional - transaction_cost
+                    ),
+                    8,
+                ),
             }
         )
     return sorted(fills, key=lambda item: (item["timestamp"], item["fill_id"]))
