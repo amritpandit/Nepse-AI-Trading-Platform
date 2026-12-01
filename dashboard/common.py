@@ -434,6 +434,48 @@ def load_strategy_evaluations(limit: int = 50) -> list[dict[str, Any]]:
         return []
 
 
+def load_backtest_history(limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+    """Load previously saved portfolio backtests without rerunning them."""
+    try:
+        res = requests.get(
+            f"{API_BASE}/strategies/backtests/history",
+            params={"limit": limit, "offset": offset},
+            headers=auth_headers(),
+            timeout=30,
+        )
+        res.raise_for_status()
+        data = res.json()
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def load_backtest_ledger(
+    backtest_id: int,
+    *,
+    limit: int = 500,
+    offset: int = 0,
+    snapshot_limit: int = 500,
+) -> dict[str, Any] | None:
+    """Load the persisted FIFO ledger and daily P&L reconciliation for one run."""
+    try:
+        res = requests.get(
+            f"{API_BASE}/strategies/backtests/{backtest_id}/ledger",
+            params={
+                "limit": limit,
+                "offset": offset,
+                "snapshot_limit": snapshot_limit,
+            },
+            headers=auth_headers(),
+            timeout=60,
+        )
+        res.raise_for_status()
+        data = res.json()
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
 def compare_benchmark(payload: dict) -> dict | None:
     """Compare strategy to benchmark."""
     try:
