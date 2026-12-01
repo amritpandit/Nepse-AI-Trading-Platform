@@ -527,7 +527,7 @@ def build_backtest_ledger(
                 "closed_lots": closed_count,
                 "closed_quantity": _float(_decimal(stats["closed_quantity"]), 4),
                 "gross_realized_pnl": _float(_decimal(stats["gross_pnl"])),
-                "realized_fees": _float(_decimal(stats["fees"])),
+                "realized_fees": _float(_decimal(stats["fees"]), 8),
                 "realized_net_pnl": _float(_decimal(stats["net_pnl"])),
                 "winning_lots": int(stats["wins"]),
                 "losing_lots": int(stats["losses"]),
