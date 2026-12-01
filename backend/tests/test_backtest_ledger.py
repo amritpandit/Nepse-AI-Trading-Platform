@@ -224,7 +224,7 @@ def test_saved_backtest_history_and_ledger_api(db_session: Session, client) -> N
             },
             "metrics": {
                 "initial_equity": 10000.0,
-                "final_equity": 10040.0,
+                "final_equity": 10039.376544,
                 "net_profit": 40.0,
                 "total_return": 0.004,
                 "total_trades": 1,
@@ -266,8 +266,8 @@ def test_saved_backtest_history_and_ledger_api(db_session: Session, client) -> N
         PortfolioSnapshot(
             backtest_id=backtest.id,
             date=date(2024, 3, 1),
-            equity=Decimal("10040"),
-            cash=Decimal("8988.876544"),
+            equity=Decimal("10039.376544"),
+            cash=Decimal("8989.376544"),
             positions={
                 "NABIL": {
                     "quantity": 10,
