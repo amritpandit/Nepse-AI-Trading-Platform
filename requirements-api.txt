@@ -7,7 +7,7 @@ httpx==0.28.1
 requests==2.34.2
 pydantic-settings==2.14.2
 python-dotenv==1.2.2
-SQLAlchemy==2.0.43
+SQLAlchemy==2.1.9
 alembic==1.18.5
 psycopg[binary]==3.3.4
 PyJWT==2.15.1
