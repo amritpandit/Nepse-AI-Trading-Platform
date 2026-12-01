@@ -61,6 +61,14 @@ def _trade_key(trade: Mapping[str, Any]) -> tuple[str, str, int, Decimal, str]:
     )
 
 
+def _trade_shape_key(trade: Mapping[str, Any]) -> tuple[str, str, int]:
+    return (
+        str(trade.get("symbol", "")).upper(),
+        str(trade.get("action", "")).upper(),
+        int(_decimal(trade.get("quantity"))),
+    )
+
+
 def _normalize_fills(
     database_rows: list[tuple[Trade, str]],
     saved_metrics: Mapping[str, Any],
@@ -70,25 +78,40 @@ def _normalize_fills(
         nested = saved_metrics.get("metrics")
         saved_rows = nested.get("trades", []) if isinstance(nested, dict) else []
 
-    detail_queues: dict[tuple[str, str, int, Decimal, str], deque[dict[str, Any]]] = (
+    exact_queues: dict[tuple[str, str, int, Decimal, str], deque[dict[str, Any]]] = (
         defaultdict(deque)
     )
+    shape_queues: dict[tuple[str, str, int], deque[dict[str, Any]]] = defaultdict(deque)
     for item in saved_rows:
         if isinstance(item, dict):
-            detail_queues[_trade_key(item)].append(item)
+            exact_queues[_trade_key(item)].append(item)
+            shape_queues[_trade_shape_key(item)].append(item)
 
     fills: list[dict[str, Any]] = []
     for row, symbol in database_rows:
-        key = _trade_key(
-            {
-                "symbol": symbol,
-                "action": row.action,
-                "quantity": row.quantity,
-                "price": row.price,
-                "timestamp": row.timestamp,
-            }
-        )
-        details = detail_queues[key].popleft() if detail_queues[key] else {}
+        row_identity = {
+            "symbol": symbol,
+            "action": row.action,
+            "quantity": row.quantity,
+            "price": row.price,
+            "timestamp": row.timestamp,
+        }
+        exact_key = _trade_key(row_identity)
+        shape_key = _trade_shape_key(row_identity)
+        exact_queue = exact_queues[exact_key]
+        shape_queue = shape_queues[shape_key]
+        details: dict[str, Any] = {}
+        if exact_queue:
+            details = exact_queue.popleft()
+            # Remove the same metadata record from the chronological fallback queue.
+            for index, candidate in enumerate(shape_queue):
+                if candidate is details:
+                    del shape_queue[index]
+                    break
+        elif shape_queue:
+            # Legacy databases can normalize timestamps differently; rows and saved
+            # metadata are both ordered by execution time, then insertion sequence.
+            details = shape_queue.popleft()
         quantity = int(row.quantity)
         price = _decimal(row.price)
         # Keep the higher-precision immutable execution record when present;
