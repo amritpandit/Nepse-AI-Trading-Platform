@@ -4,14 +4,13 @@ from __future__ import annotations
 import hmac
 import json
 import logging
-from decimal import Decimal
-
-import jwt
-import numpy as np
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
+import jwt
+import numpy as np
 import sqlalchemy as sa
 from jwt import PyJWKClient
 from jwt.exceptions import PyJWKClientError, PyJWTError
@@ -98,11 +97,23 @@ def _buy_net_outcome(
             "net_reason": "NPR 100,000 reference ticket cannot acquire one whole share",
         }
 
-    entry_notional = entry_fill * quantity
-    exit_notional = exit_fill * quantity
     model = NepalEquityTransactionCostModel()
     try:
-        entry_cost = model.calculate(entry_notional, entry_date, "BUY")
+        # Include entry costs within the reference cash budget, not on top of it.
+        entry_cost = None
+        entry_notional = Decimal("0")
+        while quantity > 0:
+            entry_notional = entry_fill * quantity
+            entry_cost = model.calculate(entry_notional, entry_date, "BUY")
+            if entry_notional + entry_cost.total <= FORWARD_REFERENCE_NOTIONAL_NPR:
+                break
+            quantity -= 1
+        if quantity < 1 or entry_cost is None:
+            return {
+                "net_status": "unavailable",
+                "net_reason": "NPR 100,000 reference ticket cannot cover one share plus modeled entry costs",
+            }
+        exit_notional = exit_fill * quantity
         exit_cost = model.calculate(exit_notional, exit_date, "SELL")
     except ValueError as exc:
         return {"net_status": "unavailable", "net_reason": str(exc)}
