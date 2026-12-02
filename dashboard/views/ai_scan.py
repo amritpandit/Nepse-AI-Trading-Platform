@@ -134,10 +134,12 @@ def render_ai_signal_centre() -> None:
     st.divider()
     st.subheader("📚 Signal Ledger & Strategy Test Results")
     st.caption(
-        "BUY is tested from the next session's open; SELL assumes an existing holder exits "
-        "at the next session's open and compares with continued holding. "
-        "Results use raw, non-corporate-action-adjusted OHLC and are gross of fees, "
-        "slippage, taxes and liquidity effects; review flagged price gaps."
+        "Gross price returns remain visible beside fee-aware estimates. BUY net outcomes use "
+        "a hypothetical NPR 100,000 whole-share ticket, 5 bps slippage per side, and modeled "
+        "Nepal broker commission, SEBON and DP charges. SELL net outcomes compare estimated "
+        "proceeds from exiting at the next session open with selling at the horizon close. "
+        "These are counterfactual research estimates, not fills; tax, dividends, liquidity and "
+        "unverified corporate actions are excluded. Review flagged price gaps."
     )
     try:
         performance_response = requests.get(

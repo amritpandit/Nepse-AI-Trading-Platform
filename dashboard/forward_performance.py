@@ -92,6 +92,10 @@ def build_forward_performance_rows(horizons: Any) -> list[dict[str, Any]]:
                 "BUY unavailable": _count(buy.get("unavailable_samples")),
                 "BUY not recorded": _count(buy.get("not_recorded_samples")),
                 "BUY avg. gross return (%)": buy.get("average_gross_return_pct"),
+                "BUY avg. net return (%)": buy.get("average_net_return_pct"),
+                "BUY net positive rate (%)": buy.get("net_positive_return_rate_pct"),
+                "BUY net samples": _count(buy.get("net_samples")),
+                "BUY avg. modeled fees (NPR)": buy.get("average_total_fees_npr"),
                 "BUY positive rate (%)": buy.get("positive_return_rate_pct"),
                 "SELL completed samples": _count(sell.get("samples")),
                 "SELL pending": _count(sell.get("pending_samples")),
@@ -101,6 +105,14 @@ def build_forward_performance_rows(horizons: Any) -> list[dict[str, Any]]:
                 "SELL avg. subsequent hold return (%)": sell.get(
                     "average_subsequent_holding_return_pct"
                 ),
+                "SELL avg. net exit advantage (%)": sell.get(
+                    "average_sell_now_advantage_pct_of_reference"
+                ),
+                "SELL avg. net exit advantage (NPR)": sell.get(
+                    "average_sell_now_advantage_npr"
+                ),
+                "SELL net favorable exit rate (%)": sell.get("net_favorable_exit_rate_pct"),
+                "SELL net comparison samples": _count(sell.get("net_comparison_samples")),
                 "SELL favorable exit rate (%)": sell.get("favorable_exit_rate_pct"),
             }
         )
@@ -135,9 +147,28 @@ def build_signal_ledger_rows(history_rows: Any) -> list[dict[str, Any]]:
             status = outcome.get("status") or "not_recorded"
             key = "gross_return_pct" if is_buy else "holding_return_pct"
             value = outcome.get(key) if status == "complete" else None
+            net_value_key = (
+                "net_return_pct"
+                if is_buy
+                else "sell_now_advantage_pct_of_reference"
+            )
+            net_value = (
+                outcome.get(net_value_key)
+                if status == "complete" and outcome.get("net_status") == "complete"
+                else None
+            )
             row[f"{horizon}-session status"] = status
+            # Keep the legacy test column gross for backwards compatibility.
             row[f"{horizon}-session test (%)"] = (
                 value if isinstance(value, int | float) else None
+            )
+            net_column = (
+                f"{horizon}-session net return (%)"
+                if is_buy
+                else f"{horizon}-session net exit advantage (%)"
+            )
+            row[net_column] = (
+                net_value if isinstance(net_value, int | float) else None
             )
 
         gap_events = performance.get("flagged_price_gaps", [])

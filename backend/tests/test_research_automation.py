@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
 import numpy as np
@@ -801,3 +801,113 @@ def test_source_diagnostics_use_successful_latest_retry(
     assert result["processed_symbols"] == 1
     assert result["download_error_count"] == 0
     assert result["status_counts"]["current"] == 1
+
+
+def test_forward_outcomes_persist_nepal_fee_aware_buy_and_sell_metrics(
+    db_session: Session,
+) -> None:
+    buy_stock = Stock(
+        symbol="NETBUY",
+        name="Net Buy Test",
+        sector="Hydropower",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    sell_stock = Stock(
+        symbol="NETSELL",
+        name="Net Sell Test",
+        sector="Hydropower",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    db_session.add_all([buy_stock, sell_stock])
+    db_session.flush()
+
+    buy_signal = Signal(
+        stock_id=buy_stock.id,
+        date=date(2026, 12, 1),
+        signal_type="BUY_TRIGGER",
+        value=100.0,
+        provider="research_score",
+        model_source="sector-stock-score-v1",
+        rule_params=json.dumps({"snapshot": {"close": 100.0}}),
+    )
+    sell_signal = Signal(
+        stock_id=sell_stock.id,
+        date=date(2026, 12, 1),
+        signal_type="SELL_TRIGGER",
+        value=100.0,
+        provider="research_score",
+        model_source="sector-stock-score-v1",
+        rule_params=json.dumps({"snapshot": {"close": 100.0}}),
+    )
+    db_session.add_all([buy_signal, sell_signal])
+
+    future_bars: list[Price] = []
+    for index in range(1, 21):
+        session_date = date(2026, 12, 1) + timedelta(days=index)
+        future_bars.extend(
+            [
+                Price(
+                    stock_id=buy_stock.id,
+                    date=session_date,
+                    open=100,
+                    high=106,
+                    low=99,
+                    close=105,
+                    volume=10000,
+                ),
+                Price(
+                    stock_id=sell_stock.id,
+                    date=session_date,
+                    open=100,
+                    high=101,
+                    low=89,
+                    close=90,
+                    volume=10000,
+                ),
+            ]
+        )
+    db_session.add_all(future_bars)
+    db_session.flush()
+
+    refreshed = research_routes._update_forward_outcomes(db_session)
+    assert refreshed["signals_evaluated"] == 2
+    assert refreshed["signals_reprocessed"] == 2
+    assert refreshed["horizon_results_completed"] == 8
+
+    buy_details = json.loads(buy_signal.rule_params or "{}")
+    sell_details = json.loads(sell_signal.rule_params or "{}")
+    buy_performance = buy_details["forward_performance"]
+    sell_performance = sell_details["forward_performance"]
+    assert buy_performance["outcome_model_version"] == "nepal_fee_aware_v1"
+    assert sell_performance["execution_assumptions"]["reference_notional_npr"] == 100000.0
+
+    buy_one = buy_performance["outcomes"]["1"]
+    assert buy_one["status"] == "complete"
+    assert buy_one["net_status"] == "complete"
+    assert buy_one["gross_return_pct"] == 5.0
+    assert buy_one["net_return_pct"] < buy_one["gross_return_pct"]
+    assert buy_one["total_fees_npr"] > 0
+    assert isinstance(buy_one["successful_net"], bool)
+
+    sell_one = sell_performance["outcomes"]["1"]
+    assert sell_one["status"] == "complete"
+    assert sell_one["net_status"] == "complete"
+    assert sell_one["holding_return_pct"] == -10.0
+    assert sell_one["sell_now_advantage_npr"] > 0
+    assert sell_one["successful_exit_net"] is True
+
+    scorecard = research_routes.get_saved_stock_signal_performance(
+        db=db_session,
+        limit=100,
+    )
+    assert scorecard["forward_outcome_model_version"] == "nepal_fee_aware_v1"
+    assert scorecard["horizons"]["1"]["buy"]["net_samples"] == 1
+    assert scorecard["horizons"]["1"]["buy"]["average_net_return_pct"] is not None
+    assert scorecard["horizons"]["1"]["sell"]["net_comparison_samples"] == 1
+    assert scorecard["horizons"]["1"]["sell"]["average_sell_now_advantage_npr"] > 0
+
+    repeated = research_routes._update_forward_outcomes(db_session)
+    assert repeated["signals_evaluated"] == 2
+    assert repeated["signals_reprocessed"] == 0
