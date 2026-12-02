@@ -27,6 +27,8 @@ from app.models.research_validation_run import ResearchValidationRun
 from app.models.signal import Signal
 from app.models.stock import Stock
 from app.models.user import User
+from app.services.data_quality import DataQualityService
+from app.services.feature import FeatureService
 from app.services.nepal_market_data import NepalMarketDataImporter
 from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from app.services.stock_lifecycle import get_symbol_lifecycle
@@ -1514,6 +1516,197 @@ def automation_run_market_scan(
             db,
             audit_run_id,
             status="failed",
+            error_category=type(exc).__name__,
+        )
+        raise
+
+
+def _warm_latest_universe_trust(db: Session) -> dict[str, Any]:
+    """Persist current point-in-time trust for every active ordinary share before feature work."""
+    latest_price = (
+        sa.select(
+            Price.stock_id.label("stock_id"),
+            sa.func.max(Price.date).label("latest_date"),
+        )
+        .group_by(Price.stock_id)
+        .subquery()
+    )
+    rows = db.execute(
+        sa.select(Stock.symbol, latest_price.c.latest_date)
+        .join(latest_price, latest_price.c.stock_id == Stock.id)
+        .where(
+            Stock.is_active.is_(True),
+            Stock.instrument_type == "ordinary",
+        )
+        .order_by(Stock.symbol.asc())
+    ).all()
+
+    quality = DataQualityService(session=db)
+    trust_scores: list[float] = []
+    evaluated = 0
+    safe_count = 0
+    latest_dates: list[date] = []
+    for symbol, latest_date in rows:
+        result = quality.evaluate_symbol_date(
+            str(symbol),
+            latest_date.isoformat(),
+            session=db,
+            persist=False,
+        )
+        evaluated += 1
+        trust_score = float(result.get("trust_score") or 0.0)
+        trust_scores.append(trust_score)
+        if bool(result.get("safe")):
+            safe_count += 1
+        latest_dates.append(latest_date)
+
+    # The caller-owned transaction makes the warm-up one coherent checkpoint.
+    db.commit()
+    mode = quality.get_system_mode()
+    return {
+        "eligible_symbols": len(rows),
+        "trust_records_evaluated": evaluated,
+        "safe_symbols": safe_count,
+        "unsafe_symbols": evaluated - safe_count,
+        "average_trust_score": (
+            round(sum(trust_scores) / len(trust_scores), 4) if trust_scores else None
+        ),
+        "latest_price_date": max(latest_dates).isoformat() if latest_dates else None,
+        "system_mode": mode.get("mode"),
+        "unsafe_ratio": mode.get("unsafe_ratio"),
+    }
+
+
+@router.post("/automation/features")
+def automation_prepare_features(
+    db: DbSession,
+    _authorized: Annotated[None, Depends(_require_signal_automation_token)],
+    run_id: Annotated[str | None, Header(alias="X-Automation-Run-ID")] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    batch_size: Annotated[int, Query(ge=1, le=20)] = 10,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    warmup: bool = False,
+) -> dict[str, Any]:
+    """Prepare trust and persisted features in bounded, auditable symbol batches.
+
+    The first batch can warm current trust across the universe. Feature generation
+    remains subject to the existing SAFE_MODE gate and never writes placeholder rows.
+    """
+    if warmup and offset != 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Universe trust warm-up is only allowed on the first batch (offset=0).",
+        )
+
+    eligible_filter = (
+        Stock.is_active.is_(True),
+        Stock.instrument_type == "ordinary",
+    )
+    eligible_symbols = int(
+        db.scalar(sa.select(sa.func.count(Stock.id)).where(*eligible_filter)) or 0
+    )
+    symbols = list(
+        db.scalars(
+            sa.select(Stock.symbol)
+            .where(*eligible_filter)
+            .order_by(Stock.symbol.asc())
+            .offset(offset)
+            .limit(batch_size)
+        ).all()
+    )
+    if not symbols:
+        return {
+            "eligible_symbols": eligible_symbols,
+            "offset": offset,
+            "batch_size": batch_size,
+            "symbols_requested": 0,
+            "symbols_succeeded": 0,
+            "batch_complete": offset >= eligible_symbols,
+            "feature_generation_skipped": False,
+            "message": "No symbols in this batch.",
+        }
+
+    run_key = run_id.strip()[:120] if run_id else None
+    audit_run_id = _start_automation_run(
+        db,
+        job_type="feature_preparation",
+        run_key=run_key,
+        batch_offset=offset,
+    )
+    warmup_summary: dict[str, Any] | None = None
+    try:
+        if warmup:
+            warmup_summary = _warm_latest_universe_trust(db)
+
+        feature_result = FeatureService(session=db).compute_features_multi_stock(
+            symbols,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        errors = feature_result.get("errors", [])
+        errors = errors if isinstance(errors, list) else []
+        requested = int(feature_result.get("symbols_requested", len(symbols)))
+        succeeded = int(feature_result.get("symbols_succeeded", 0))
+        complete = requested == len(symbols) and succeeded == requested and not errors
+        feature_skipped = bool(feature_result.get("feature_generation_skipped", False))
+        batch_complete = offset + len(symbols) >= eligible_symbols
+        summary = {
+            "eligible_symbols": eligible_symbols,
+            "offset": offset,
+            "batch_size": batch_size,
+            "symbols": symbols,
+            "symbols_requested": requested,
+            "symbols_succeeded": succeeded,
+            "start_date": start_date,
+            "end_date": end_date,
+            "trust_warmup": warmup_summary,
+            "feature_generation": feature_result,
+            "batch_complete": batch_complete,
+        }
+        audit = _finish_automation_run(
+            db,
+            audit_run_id,
+            status="success" if complete else "failed",
+            records_processed=(
+                int(feature_result.get("total_processed_dates", 0))
+                + int(feature_result.get("trust_records_evaluated", 0))
+            ),
+            records_inserted=int(feature_result.get("total_inserted_rows", 0)),
+            records_updated=int(feature_result.get("trust_records_evaluated", 0)),
+            summary=summary,
+            error_category=None if complete else "FeaturePreparationPartial",
+        )
+        response = {
+            **summary,
+            "feature_generation_skipped": feature_skipped,
+            "automation_run_id": audit.id,
+        }
+        if not complete:
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"Feature preparation incomplete for offset {offset}: "
+                    f"{succeeded}/{requested} symbols succeeded. "
+                    "Inspect automation history for per-symbol errors."
+                ),
+            )
+        return response
+    except HTTPException:
+        raise
+    except Exception as exc:
+        db.rollback()
+        _finish_automation_run(
+            db,
+            audit_run_id,
+            status="failed",
+            summary={
+                "eligible_symbols": eligible_symbols,
+                "offset": offset,
+                "batch_size": batch_size,
+                "symbols": symbols,
+                "trust_warmup": warmup_summary,
+            },
             error_category=type(exc).__name__,
         )
         raise
