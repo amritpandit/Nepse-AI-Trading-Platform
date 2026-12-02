@@ -26,6 +26,9 @@ class FeatureBatchResponse(BaseModel):
     processed_dates: int
     inserted_rows: int
     features_computed: list[str]
+    trust_records_evaluated: int = 0
+    trust_only: bool = False
+    system_mode: str | None = None
 
 
 class MultiStockFeatureRequest(BaseModel):
@@ -42,6 +45,10 @@ class MultiStockFeatureResponse(BaseModel):
     total_gated_dates: int
     total_inserted_rows: int
     errors: list[dict[str, str]]
+    trust_records_evaluated: int = 0
+    system_mode_at_start: str | None = None
+    trust_only_symbols: int = 0
+    feature_generation_skipped: bool = False
 
 
 class FeatureRetrieveRequest(BaseModel):

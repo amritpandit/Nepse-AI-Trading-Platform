@@ -42,8 +42,14 @@ class DataQualityGate:
     def __init__(self, session: Any | None = None) -> None:
         self._dq = DataQualityService(session=session)
 
-    def check(self, symbol: str, date_str: str) -> QualityGateResult:
-        raw = self._dq.evaluate_symbol_date(symbol, date_str)
+    def check(
+        self,
+        symbol: str,
+        date_str: str,
+        *,
+        persist: bool = True,
+    ) -> QualityGateResult:
+        raw = self._dq.evaluate_symbol_date(symbol, date_str, persist=persist)
         return QualityGateResult(
             symbol=symbol.upper(),
             date_str=date_str,
@@ -80,19 +86,29 @@ class DataQualityGate:
                 f"trust_score={result.trust_score:.2f}, status={result.status.value}"
             )
 
-    def get_feature_weight(self, symbol: str, date_str: str, base_weight: float = 1.0) -> float:
-        mode = self.get_system_mode()
+    def get_feature_weight_for_result(
+        self,
+        result: QualityGateResult,
+        mode: SystemModeResult,
+        base_weight: float = 1.0,
+    ) -> float:
+        """Apply one frozen system-mode snapshot to an already-computed quality result."""
         if mode.mode == SystemMode.safe_mode:
             return 0.0
         if mode.mode == SystemMode.degraded:
             base_weight *= 0.7
-
-        result = self.check(symbol, date_str)
         if result.status == DataQualityStatus.warning:
             return base_weight * 0.5
         if result.status == DataQualityStatus.unsafe:
             return 0.0
         return base_weight
+
+    def get_feature_weight(self, symbol: str, date_str: str, base_weight: float = 1.0) -> float:
+        mode = self.get_system_mode()
+        if mode.mode == SystemMode.safe_mode:
+            return 0.0
+        result = self.check(symbol, date_str)
+        return self.get_feature_weight_for_result(result, mode, base_weight)
 
     def get_signal_generation_allowed(self) -> bool:
         mode = self.get_system_mode()

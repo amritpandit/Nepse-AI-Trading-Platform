@@ -34,7 +34,12 @@ class DataQualityService:
         symbol: str,
         date_str: str,
         session: Session | None = None,
+        persist: bool = True,
     ) -> dict[str, Any]:
+        if not persist and session is None and self._session is None:
+            raise ValueError(
+                "Deferred trust persistence requires an explicit caller-owned session"
+            )
         with session_scope(session, self._session) as session:
             stock = session.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
             if stock is None:
@@ -68,30 +73,49 @@ class DataQualityService:
             status = self._classify_status(trust_score)
             is_safe = trust_score >= 0.7
 
-            trust_version = details.get("trust_version", "v1")
-            trust = DataTrust(
-                stock_id=stock.id,
-                symbol=stock.symbol,
-                date=price.date,
-                trust_score=trust_score,
-                trust_version=trust_version,
-                completeness_score=details.get("completeness_score"),
-                volume_anomaly_detected=details.get("volume_anomaly"),
-                missing_dates_count=details.get("missing_dates_count"),
-                rejected_count=details.get("rejected_count"),
-                details=json.dumps(details),
+            trust_version = str(details.get("trust_version", "v1"))
+            details["trust_version"] = trust_version
+            trust = session.scalar(
+                sa.select(DataTrust)
+                .where(DataTrust.stock_id == stock.id, DataTrust.date == price.date)
+                .order_by(DataTrust.id.desc())
+                .limit(1)
             )
-            session.add(trust)
-            session.commit()
+            if trust is None:
+                trust = DataTrust(
+                    stock_id=stock.id,
+                    symbol=stock.symbol,
+                    date=price.date,
+                    trust_score=trust_score,
+                    trust_version=trust_version,
+                    completeness_score=details.get("completeness_score"),
+                    volume_anomaly_detected=details.get("volume_anomaly"),
+                    missing_dates_count=details.get("missing_dates_count"),
+                    rejected_count=details.get("rejected_count"),
+                    details=json.dumps(details),
+                )
+                session.add(trust)
+            else:
+                trust.symbol = stock.symbol
+                trust.trust_score = float(trust_score)
+                trust.trust_version = trust_version
+                trust.completeness_score = float(details.get("completeness_score") or 0.0)
+                trust.volume_anomaly_detected = bool(details.get("volume_anomaly", False))
+                trust.missing_dates_count = int(details.get("missing_dates_count") or 0)
+                trust.rejected_count = int(details.get("rejected_count") or 0)
+                trust.details = json.dumps(details)
 
             self._generate_alerts(
                 session, stock.id, price.date, trust_score, details, report_id=None
             )
+            if persist:
+                session.commit()
 
             return {
                 "trust_score": trust_score,
                 "status": status,
                 "safe": is_safe,
+                "trust_version": trust_version,
                 "details": details,
                 "components": components,
             }

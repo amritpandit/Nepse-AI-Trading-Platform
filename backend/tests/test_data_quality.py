@@ -859,3 +859,55 @@ def test_event_override_expired(db_session: Session) -> None:
 
     overrides = service.get_active_event_overrides("2024-06-01")
     assert isinstance(overrides, list)
+
+
+def test_deferred_trust_evaluation_is_uncommitted_and_idempotent(
+    db_session: Session,
+) -> None:
+    _seed_price(db_session, "DEFERRED", "2024-06-01", close=100.0, volume=1000)
+    service = DataQualityService(session=db_session)
+    original_commit = db_session.commit
+    commit_calls = 0
+
+    def tracked_commit() -> None:
+        nonlocal commit_calls
+        commit_calls += 1
+        original_commit()
+
+    db_session.commit = tracked_commit  # type: ignore[method-assign]
+    first = service.evaluate_symbol_date(
+        "DEFERRED",
+        "2024-06-01",
+        persist=False,
+    )
+    assert commit_calls == 0
+    assert first["trust_version"] == "v1"
+
+    db_session.flush()
+    first_row = db_session.scalar(
+        select(DataTrust).where(
+            DataTrust.symbol == "DEFERRED",
+            DataTrust.date == date(2024, 6, 1),
+        )
+    )
+    assert first_row is not None
+    first_id = first_row.id
+
+    second = service.evaluate_symbol_date(
+        "DEFERRED",
+        "2024-06-01",
+        persist=True,
+    )
+    assert second["trust_version"] == "v1"
+    assert commit_calls == 1
+
+    rows = db_session.scalars(
+        select(DataTrust).where(
+            DataTrust.symbol == "DEFERRED",
+            DataTrust.date == date(2024, 6, 1),
+        )
+    ).all()
+    assert len(rows) == 1
+    assert rows[0].id == first_id
+
+    db_session.commit = original_commit  # type: ignore[method-assign]
