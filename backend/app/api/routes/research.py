@@ -4,6 +4,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+from decimal import Decimal
 
 import jwt
 import numpy as np
@@ -28,6 +29,7 @@ from app.models.signal import Signal
 from app.models.stock import Stock
 from app.models.user import User
 from app.services.nepal_market_data import NepalMarketDataImporter
+from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from app.services.stock_lifecycle import get_symbol_lifecycle
 from app.services.stock_sector_research import DISCONTINUITY_THRESHOLD, StockSectorResearchService
 from app.services.universe_score_validation import UniverseScoreValidationService
@@ -55,6 +57,146 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 FORWARD_HORIZONS = (1, 5, 10, 20)
+FORWARD_REFERENCE_NOTIONAL_NPR = Decimal("100000.00")
+FORWARD_SLIPPAGE_BPS = Decimal("5.0")
+FORWARD_OUTCOME_MODEL_VERSION = "nepal_fee_aware_v1"
+
+
+def _decimal_value(value: Any) -> Decimal | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError):
+        return None
+    return result if result.is_finite() and result > 0 else None
+
+
+def _money_value(value: Decimal) -> float:
+    return round(float(value), 2)
+
+
+def _buy_net_outcome(
+    entry_open: Any,
+    exit_close: Any,
+    entry_date: date,
+    exit_date: date,
+) -> dict[str, Any]:
+    """Fee- and slippage-aware illustrative BUY return for a fixed NPR ticket."""
+    entry = _decimal_value(entry_open)
+    exit_price = _decimal_value(exit_close)
+    if entry is None or exit_price is None:
+        return {"net_status": "unavailable", "net_reason": "Missing valid entry or exit price"}
+
+    slippage = FORWARD_SLIPPAGE_BPS / Decimal("10000")
+    entry_fill = entry * (Decimal("1") + slippage)
+    exit_fill = exit_price * (Decimal("1") - slippage)
+    quantity = int(FORWARD_REFERENCE_NOTIONAL_NPR // entry_fill)
+    if quantity < 1:
+        return {
+            "net_status": "unavailable",
+            "net_reason": "NPR 100,000 reference ticket cannot acquire one whole share",
+        }
+
+    entry_notional = entry_fill * quantity
+    exit_notional = exit_fill * quantity
+    model = NepalEquityTransactionCostModel()
+    try:
+        entry_cost = model.calculate(entry_notional, entry_date, "BUY")
+        exit_cost = model.calculate(exit_notional, exit_date, "SELL")
+    except ValueError as exc:
+        return {"net_status": "unavailable", "net_reason": str(exc)}
+
+    invested = entry_notional + entry_cost.total
+    proceeds = exit_notional - exit_cost.total
+    net_profit = proceeds - invested
+    net_return = (proceeds / invested - Decimal("1")) * Decimal("100")
+    return {
+        "net_status": "complete",
+        "reference_notional_npr": _money_value(FORWARD_REFERENCE_NOTIONAL_NPR),
+        "quantity": quantity,
+        "entry_fill_price": round(float(entry_fill), 4),
+        "exit_fill_price": round(float(exit_fill), 4),
+        "entry_notional_npr": _money_value(entry_notional),
+        "exit_notional_npr": _money_value(exit_notional),
+        "entry_fee_npr": _money_value(entry_cost.total),
+        "exit_fee_npr": _money_value(exit_cost.total),
+        "total_fees_npr": _money_value(entry_cost.total + exit_cost.total),
+        "invested_npr": _money_value(invested),
+        "net_proceeds_npr": _money_value(proceeds),
+        "net_profit_npr": _money_value(net_profit),
+        "net_return_pct": round(float(net_return), 4),
+        "successful_net": net_profit > 0,
+        "fee_model_version": (
+            entry_cost.model_version
+            if entry_cost.model_version == exit_cost.model_version
+            else f"{entry_cost.model_version}|{exit_cost.model_version}"
+        ),
+    }
+
+
+def _sell_net_comparison(
+    reference_price: Any,
+    next_open: Any,
+    horizon_close: Any,
+    early_exit_date: date,
+    hold_exit_date: date,
+) -> dict[str, Any]:
+    """Compare exiting an existing hypothetical holding now versus after the horizon."""
+    basis = _decimal_value(reference_price)
+    early_open = _decimal_value(next_open)
+    held_close = _decimal_value(horizon_close)
+    if early_open is None or held_close is None:
+        return {
+            "net_status": "unavailable",
+            "net_reason": "Missing valid early-exit or hold-period price",
+        }
+    if basis is None:
+        basis = early_open
+
+    quantity = int(FORWARD_REFERENCE_NOTIONAL_NPR // basis)
+    if quantity < 1:
+        return {
+            "net_status": "unavailable",
+            "net_reason": "NPR 100,000 reference holding cannot acquire one whole share",
+        }
+
+    slippage = FORWARD_SLIPPAGE_BPS / Decimal("10000")
+    early_fill = early_open * (Decimal("1") - slippage)
+    hold_fill = held_close * (Decimal("1") - slippage)
+    early_notional = early_fill * quantity
+    hold_notional = hold_fill * quantity
+    model = NepalEquityTransactionCostModel()
+    try:
+        early_cost = model.calculate(early_notional, early_exit_date, "SELL")
+        hold_cost = model.calculate(hold_notional, hold_exit_date, "SELL")
+    except ValueError as exc:
+        return {"net_status": "unavailable", "net_reason": str(exc)}
+
+    early_proceeds = early_notional - early_cost.total
+    hold_proceeds = hold_notional - hold_cost.total
+    advantage = early_proceeds - hold_proceeds
+    advantage_pct = advantage / FORWARD_REFERENCE_NOTIONAL_NPR * Decimal("100")
+    return {
+        "net_status": "complete",
+        "reference_notional_npr": _money_value(FORWARD_REFERENCE_NOTIONAL_NPR),
+        "quantity": quantity,
+        "quantity_basis_price": round(float(basis), 4),
+        "early_exit_fill_price": round(float(early_fill), 4),
+        "hold_exit_fill_price": round(float(hold_fill), 4),
+        "early_exit_fee_npr": _money_value(early_cost.total),
+        "hold_exit_fee_npr": _money_value(hold_cost.total),
+        "early_exit_net_proceeds_npr": _money_value(early_proceeds),
+        "hold_exit_net_proceeds_npr": _money_value(hold_proceeds),
+        "sell_now_advantage_npr": _money_value(advantage),
+        "sell_now_advantage_pct_of_reference": round(float(advantage_pct), 4),
+        "successful_exit_net": advantage > 0,
+        "fee_model_version": (
+            early_cost.model_version
+            if early_cost.model_version == hold_cost.model_version
+            else f"{early_cost.model_version}|{hold_cost.model_version}"
+        ),
+    }
 
 
 def _json_compatible(value: Any) -> Any:
@@ -111,7 +253,10 @@ def _update_forward_outcomes(db: Session) -> dict[str, int]:
             and existing_outcomes[str(horizon)].get("status") in {"complete", "review_required"}
             for horizon in FORWARD_HORIZONS
         )
-        if not all_horizons_final:
+        outcome_model_current = (
+            performance.get("outcome_model_version") == FORWARD_OUTCOME_MODEL_VERSION
+        )
+        if not (all_horizons_final and outcome_model_current):
             signals_to_update.append(signal)
 
     if not signals_to_update:
@@ -241,6 +386,12 @@ def _update_forward_outcomes(db: Session) -> dict[str, int]:
                     outcomes[key] = {"status": "unavailable", "reason": "Missing valid OHLC prices"}
                     continue
                 return_pct = (float(exit_close) / float(entry_open) - 1.0) * 100.0
+                net_result = _buy_net_outcome(
+                    entry_open,
+                    exit_close,
+                    date.fromisoformat(future[0]["date"]),
+                    date.fromisoformat(exit_bar["date"]),
+                )
                 outcomes[key] = {
                     "status": "complete",
                     "entry_basis": "next_session_open",
@@ -250,6 +401,7 @@ def _update_forward_outcomes(db: Session) -> dict[str, int]:
                     "exit_price": float(exit_close),
                     "gross_return_pct": round(return_pct, 4),
                     "successful": return_pct > 0,
+                    **net_result,
                 }
             else:
                 exit_open = future[0].get("open")
@@ -262,6 +414,13 @@ def _update_forward_outcomes(db: Session) -> dict[str, int]:
                     outcomes[key] = {"status": "unavailable", "reason": "Missing valid next-session open or forward close"}
                     continue
                 holding_return_pct = (float(exit_close) / float(exit_open) - 1.0) * 100.0
+                net_result = _sell_net_comparison(
+                    snapshot.get("close"),
+                    exit_open,
+                    exit_close,
+                    date.fromisoformat(future[0]["date"]),
+                    date.fromisoformat(exit_bar["date"]),
+                )
                 outcomes[key] = {
                     "status": "complete",
                     "entry_basis": "next_session_open_assumed_exit",
@@ -271,15 +430,30 @@ def _update_forward_outcomes(db: Session) -> dict[str, int]:
                     "comparison_price": float(exit_close),
                     "holding_return_pct": round(holding_return_pct, 4),
                     "successful_exit": holding_return_pct < 0,
+                    **net_result,
                 }
 
         performance = {
             "method": (
-                "BUY: next-session open to horizon close; SELL: next-session-open exit assumption "
-                "compared with continued holding to horizon close. Daily OHLC observations; "
-                "gross returns before fees, "
-                "slippage, taxes or liquidity effects."
+                "BUY: next-session open to horizon close; gross price return plus an illustrative "
+                "net result after Nepal broker commission, SEBON fee, DP transfer charges and "
+                "5 bps slippage on each side. SELL: next-session-open exit proceeds compared with "
+                "continued-hold exit proceeds, both net of sell-side fees and slippage. "
+                "NPR 100,000 reference ticket; whole shares only."
             ),
+            "outcome_model_version": FORWARD_OUTCOME_MODEL_VERSION,
+            "execution_assumptions": {
+                "reference_notional_npr": float(FORWARD_REFERENCE_NOTIONAL_NPR),
+                "slippage_bps_per_side": float(FORWARD_SLIPPAGE_BPS),
+                "fee_model": "effective-dated NEPSE broker commission + SEBON + DP charges",
+                "excluded": [
+                    "capital-gains tax",
+                    "dividends and other corporate-action cash flows",
+                    "market impact and liquidity constraints",
+                    "broker-specific charges beyond the modeled schedule",
+                ],
+                "sell_comparison_is_counterfactual": True,
+            },
             "horizons_trading_sessions": list(FORWARD_HORIZONS),
             "latest_forward_session": future[-1]["date"] if future else None,
             "corporate_action_adjusted": False,
@@ -536,7 +710,7 @@ def get_saved_stock_signal_performance(
     db: DbSession,
     limit: Annotated[int, Query(ge=1, le=10000)] = 5000,
 ) -> dict:
-    """Aggregate matured returns and outstanding status for BUY/SELL forward tests."""
+    """Aggregate gross and Nepal fee-aware BUY/SELL forward-test outcomes."""
     rows = db.scalars(
         sa.select(Signal)
         .where(
@@ -549,11 +723,27 @@ def get_saved_stock_signal_performance(
     ).all()
     directions = ("BUY_TRIGGER", "SELL_TRIGGER")
     status_names = ("complete", "pending", "review_required", "unavailable", "not_recorded")
-    values: dict[str, dict[int, list[float]]] = {
+    gross_values: dict[str, dict[int, list[float]]] = {
         direction: {horizon: [] for horizon in FORWARD_HORIZONS}
         for direction in directions
     }
-    success: dict[str, dict[int, int]] = {
+    gross_success: dict[str, dict[int, int]] = {
+        direction: {horizon: 0 for horizon in FORWARD_HORIZONS}
+        for direction in directions
+    }
+    net_values: dict[str, dict[int, list[float]]] = {
+        direction: {horizon: [] for horizon in FORWARD_HORIZONS}
+        for direction in directions
+    }
+    net_success: dict[str, dict[int, int]] = {
+        direction: {horizon: 0 for horizon in FORWARD_HORIZONS}
+        for direction in directions
+    }
+    net_auxiliary: dict[str, dict[int, list[float]]] = {
+        direction: {horizon: [] for horizon in FORWARD_HORIZONS}
+        for direction in directions
+    }
+    net_unavailable: dict[str, dict[int, int]] = {
         direction: {horizon: 0 for horizon in FORWARD_HORIZONS}
         for direction in directions
     }
@@ -591,26 +781,50 @@ def get_saved_stock_signal_performance(
             if status != "complete" or not isinstance(outcome, dict):
                 continue
             if signal.signal_type == "BUY_TRIGGER":
-                result = outcome.get("gross_return_pct")
-                was_successful = outcome.get("successful") is True
+                gross_result = outcome.get("gross_return_pct")
+                gross_was_successful = outcome.get("successful") is True
+                net_result = outcome.get("net_return_pct")
+                net_was_successful = outcome.get("successful_net") is True
+                auxiliary_result = outcome.get("total_fees_npr")
             else:
-                result = outcome.get("holding_return_pct")
-                was_successful = outcome.get("successful_exit") is True
-            if isinstance(result, int | float):
-                values[signal.signal_type][horizon].append(float(result))
-                if was_successful:
-                    success[signal.signal_type][horizon] += 1
+                gross_result = outcome.get("holding_return_pct")
+                gross_was_successful = outcome.get("successful_exit") is True
+                net_result = outcome.get("sell_now_advantage_pct_of_reference")
+                net_was_successful = outcome.get("successful_exit_net") is True
+                auxiliary_result = outcome.get("sell_now_advantage_npr")
+
+            if isinstance(gross_result, int | float):
+                gross_values[signal.signal_type][horizon].append(float(gross_result))
+                if gross_was_successful:
+                    gross_success[signal.signal_type][horizon] += 1
+            if outcome.get("net_status") == "complete" and isinstance(net_result, int | float):
+                net_values[signal.signal_type][horizon].append(float(net_result))
+                if net_was_successful:
+                    net_success[signal.signal_type][horizon] += 1
+                if isinstance(auxiliary_result, int | float):
+                    net_auxiliary[signal.signal_type][horizon].append(float(auxiliary_result))
+            else:
+                net_unavailable[signal.signal_type][horizon] += 1
 
     horizons: dict[str, dict[str, dict[str, Any]]] = {}
     for horizon in FORWARD_HORIZONS:
         by_direction: dict[str, dict[str, Any]] = {}
         for signal_type, key in (("BUY_TRIGGER", "buy"), ("SELL_TRIGGER", "sell")):
-            returns = values[signal_type][horizon]
-            sample_count = len(returns)
-            average = sum(returns) / sample_count if sample_count else None
-            success_rate = (
-                success[signal_type][horizon] / sample_count * 100.0
-                if sample_count
+            gross = gross_values[signal_type][horizon]
+            net = net_values[signal_type][horizon]
+            auxiliary = net_auxiliary[signal_type][horizon]
+            gross_count = len(gross)
+            net_count = len(net)
+            gross_average = sum(gross) / gross_count if gross_count else None
+            net_average = sum(net) / net_count if net_count else None
+            gross_rate = (
+                gross_success[signal_type][horizon] / gross_count * 100.0
+                if gross_count
+                else None
+            )
+            net_rate = (
+                net_success[signal_type][horizon] / net_count * 100.0
+                if net_count
                 else None
             )
             counts = status_counts[signal_type][horizon]
@@ -620,39 +834,83 @@ def get_saved_stock_signal_performance(
                 "review_required_samples": counts["review_required"],
                 "unavailable_samples": counts["unavailable"],
                 "not_recorded_samples": counts["not_recorded"],
+                "net_unavailable_samples": net_unavailable[signal_type][horizon],
             }
             if signal_type == "BUY_TRIGGER":
                 by_direction[key] = {
-                    "samples": sample_count,
-                    "average_gross_return_pct": round(average, 4) if average is not None else None,
-                    "positive_return_rate_pct": round(success_rate, 2) if success_rate is not None else None,
+                    "samples": gross_count,
+                    "average_gross_return_pct": round(gross_average, 4)
+                    if gross_average is not None
+                    else None,
+                    "positive_return_rate_pct": round(gross_rate, 2)
+                    if gross_rate is not None
+                    else None,
+                    "net_samples": net_count,
+                    "average_net_return_pct": round(net_average, 4)
+                    if net_average is not None
+                    else None,
+                    "net_positive_return_rate_pct": round(net_rate, 2)
+                    if net_rate is not None
+                    else None,
+                    "average_total_fees_npr": round(sum(auxiliary) / len(auxiliary), 2)
+                    if auxiliary
+                    else None,
                     **shared_status,
                 }
             else:
                 by_direction[key] = {
-                    "samples": sample_count,
-                    "average_subsequent_holding_return_pct": round(average, 4) if average is not None else None,
-                    "favorable_exit_rate_pct": round(success_rate, 2) if success_rate is not None else None,
+                    "samples": gross_count,
+                    "average_subsequent_holding_return_pct": round(gross_average, 4)
+                    if gross_average is not None
+                    else None,
+                    "favorable_exit_rate_pct": round(gross_rate, 2)
+                    if gross_rate is not None
+                    else None,
+                    "net_comparison_samples": net_count,
+                    "average_sell_now_advantage_pct_of_reference": round(net_average, 4)
+                    if net_average is not None
+                    else None,
+                    "net_favorable_exit_rate_pct": round(net_rate, 2)
+                    if net_rate is not None
+                    else None,
+                    "average_sell_now_advantage_npr": round(sum(auxiliary) / len(auxiliary), 2)
+                    if auxiliary
+                    else None,
                     **shared_status,
                 }
         horizons[str(horizon)] = by_direction
 
     return {
         "model_version": "sector-stock-score-v1",
+        "forward_outcome_model_version": FORWARD_OUTCOME_MODEL_VERSION,
         "records_included": len(rows),
         "buy_trigger_count": sum(1 for row in rows if row.signal_type == "BUY_TRIGGER"),
         "sell_trigger_count": sum(1 for row in rows if row.signal_type == "SELL_TRIGGER"),
         "horizons": horizons,
         "interpretation": {
-            "buy": "Gross hypothetical long return from next-session open; excludes costs and liquidity effects.",
-            "sell": "Return from next-session open exit reference to horizon close for an existing long holder; a negative result is a favorable exit review, not a short return.",
+            "buy": (
+                "Gross next-session-open to horizon-close price return is retained. "
+                "Net return uses a hypothetical NPR 100,000 whole-share position, "
+                "5 bps slippage per side and effective-dated broker, SEBON and DP charges."
+            ),
+            "sell": (
+                "Gross subsequent-holding return is retained. Net comparison estimates "
+                "the proceeds advantage of selling at the next-session open versus selling "
+                "at the horizon close for an illustrative existing holding."
+            ),
+            "net_model_excludes": [
+                "capital-gains tax",
+                "dividends and other corporate-action cash flows",
+                "market impact and liquidity constraints",
+                "broker-specific charges beyond the modeled schedule",
+            ],
+            "sell_net_is_counterfactual": True,
             "corporate_action_adjusted": False,
             "data_warning": (
-                "Stored NEPSE OHLC prices are raw and not corporate-action adjusted. "
-                "Horizons containing a close-to-close discontinuity above the 15% "
-                "review threshold are excluded until corporate actions or source data are verified."
+                "Stored NEPSE OHLC prices are raw and not corporate-action adjusted. Horizons "
+                "containing a close-to-close discontinuity above the 15% review threshold are "
+                "excluded until corporate actions or source data are verified."
             ),
-            "gross_of_costs": True,
             "not_a_probability": True,
         },
     }
