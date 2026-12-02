@@ -33,10 +33,10 @@ FEATURE_VERSION = "v4.0.0"
 
 
 def _normalize_date_filter(value: str | date | None) -> date | None:
-    """Return native DATE values for PostgreSQL range predicates.
+    """Normalize ISO API filters and internal dates before DATE comparisons.
 
-    API inputs arrive as ISO strings, while internal callers may already have a
-    Python date. In either case, SQLAlchemy receives a DATE-typed bind parameter.
+    Price-history and feature-history range predicates must bind PostgreSQL DATE
+    values rather than VARCHAR values.
     """
     if value is None:
         return None
