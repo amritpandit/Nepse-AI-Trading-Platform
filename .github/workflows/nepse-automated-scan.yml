@@ -11,6 +11,16 @@ on:
         required: false
         default: false
         type: boolean
+      prepare_features:
+        description: "Run a controlled, auditable trust warm-up and historical feature preparation after import"
+        required: false
+        default: false
+        type: boolean
+      feature_start_date:
+        description: "First date for feature history (YYYY-MM-DD); used only when prepare_features is true"
+        required: false
+        default: "2022-01-01"
+        type: string
   # Run after a successful deployment smoke test, so the API has already
   # passed its checksPass deployment gate before the scan calls protected APIs.
   workflow_run:
@@ -451,6 +461,136 @@ jobs:
               },
               flush=True,
           )
+          PY
+
+      - name: Prepare historical trust and technical features in bounded batches
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_features }}
+        env:
+          API_BASE: https://nepse-ai-platform-api-lfsv.onrender.com
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          EXPECTED_SYMBOLS: ${{ steps.market_import.outputs.expected_symbols }}
+          FEATURE_START_DATE: ${{ inputs.feature_start_date }}
+          FEATURE_BATCH_SIZE: "10"
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import time
+
+          import requests
+
+
+          api_base = os.environ["API_BASE"].rstrip("/")
+          expected = int(os.environ["EXPECTED_SYMBOLS"])
+          batch_size = int(os.environ["FEATURE_BATCH_SIZE"])
+          start_date = os.environ.get("FEATURE_START_DATE", "").strip()
+          run_id = os.environ["GITHUB_RUN_ID"]
+          if expected <= 0:
+              raise RuntimeError("Source catalogue returned no eligible ordinary shares")
+          if not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL") or not os.environ.get(
+              "ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+          ):
+              raise RuntimeError("GitHub Actions OIDC credentials are unavailable")
+
+          totals = {
+              "batches": 0,
+              "symbols_succeeded": 0,
+              "trust_records_evaluated": 0,
+              "feature_rows_inserted": 0,
+              "processed_dates": 0,
+              "feature_generation_skipped": False,
+              "system_modes": {},
+          }
+          for offset in range(0, expected, batch_size):
+              token_response = requests.get(
+                  os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"],
+                  params={"audience": "nepse-ai-automation"},
+                  headers={
+                      "Authorization": f"Bearer {os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}"
+                  },
+                  timeout=20,
+              )
+              token_response.raise_for_status()
+              oidc_token = token_response.json().get("value")
+              if not isinstance(oidc_token, str) or not oidc_token:
+                  raise RuntimeError("GitHub did not issue an OIDC identity token")
+
+              params = {"offset": offset, "batch_size": batch_size}
+              if start_date:
+                  params["start_date"] = start_date
+              if offset == 0:
+                  params["warmup"] = "true"
+              response = requests.post(
+                  f"{api_base}/research/automation/features",
+                  params=params,
+                  headers={
+                      "Authorization": f"Bearer {oidc_token}",
+                      "X-Automation-Run-ID": run_id,
+                  },
+                  timeout=600,
+              )
+              response.raise_for_status()
+              result = response.json()
+              expected_batch = min(batch_size, expected - offset)
+              requested = int(result.get("symbols_requested", 0))
+              succeeded = int(result.get("symbols_succeeded", 0))
+              feature_result = result.get("feature_generation") or {}
+              mode = str(feature_result.get("system_mode_at_start") or "unknown")
+              totals["batches"] += 1
+              totals["symbols_succeeded"] += succeeded
+              totals["trust_records_evaluated"] += int(
+                  feature_result.get("trust_records_evaluated", 0)
+              )
+              totals["feature_rows_inserted"] += int(
+                  feature_result.get("total_inserted_rows", 0)
+              )
+              totals["processed_dates"] += int(
+                  feature_result.get("total_processed_dates", 0)
+              )
+              totals["feature_generation_skipped"] = (
+                  totals["feature_generation_skipped"]
+                  or bool(result.get("feature_generation_skipped"))
+              )
+              totals["system_modes"][mode] = totals["system_modes"].get(mode, 0) + 1
+              print(
+                  json.dumps(
+                      {
+                          "offset": offset,
+                          "requested": requested,
+                          "succeeded": succeeded,
+                          "trust_warmup": result.get("trust_warmup"),
+                          "system_mode": mode,
+                          "feature_rows_inserted": feature_result.get(
+                              "total_inserted_rows"
+                          ),
+                          "processed_dates": feature_result.get(
+                              "total_processed_dates"
+                          ),
+                          "feature_generation_skipped": result.get(
+                              "feature_generation_skipped"
+                          ),
+                      },
+                      sort_keys=True,
+                  ),
+                  flush=True,
+              )
+              if requested != expected_batch or succeeded != expected_batch:
+                  raise RuntimeError(
+                      "Feature batch coverage mismatch: "
+                      f"offset={offset}, expected={expected_batch}, "
+                      f"requested={requested}, succeeded={succeeded}"
+                  )
+              time.sleep(1)
+
+          print(json.dumps({"feature_preparation_totals": totals}, sort_keys=True), flush=True)
+          if totals["symbols_succeeded"] != expected:
+              raise RuntimeError(
+                  f"Feature preparation covered {totals['symbols_succeeded']}/{expected} symbols"
+              )
+          if totals["feature_rows_inserted"] == 0:
+              raise RuntimeError(
+                  "No technical feature rows were persisted. Check trust warm-up and SAFE_MODE diagnostics."
+              )
           PY
 
       - name: Run full-universe AI scan and update forward-testing ledger
