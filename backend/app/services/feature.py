@@ -32,9 +32,15 @@ logger = logging.getLogger(__name__)
 FEATURE_VERSION = "v4.0.0"
 
 
-def _normalize_date_filter(value: str | None) -> date | None:
-    """Convert API ISO date filters to native DATE bind values for PostgreSQL."""
-    return date.fromisoformat(value) if value else None
+def _normalize_date_filter(value: str | date | None) -> date | None:
+    """Return native DATE values for PostgreSQL range predicates.
+
+    API inputs arrive as ISO strings, while internal callers may already have a
+    Python date. In either case, SQLAlchemy receives a DATE-typed bind parameter.
+    """
+    if value is None:
+        return None
+    return value if isinstance(value, date) else date.fromisoformat(value)
 
 
 STANDARD_EVENT_TYPES = frozenset(
