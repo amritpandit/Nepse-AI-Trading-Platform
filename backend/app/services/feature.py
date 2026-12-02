@@ -31,6 +31,12 @@ logger = logging.getLogger(__name__)
 
 FEATURE_VERSION = "v4.0.0"
 
+
+def _normalize_date_filter(value: str | None) -> date | None:
+    """Convert API ISO date filters to native DATE bind values for PostgreSQL."""
+    return date.fromisoformat(value) if value else None
+
+
 STANDARD_EVENT_TYPES = frozenset(
     {
         "volatility_spike",
@@ -210,6 +216,8 @@ class FeatureService:
         system_mode: SystemModeResult | None = None,
         gate: DataQualityGate | None = None,
     ) -> dict[str, Any]:
+        start_date_value = _normalize_date_filter(start_date)
+        end_date_value = _normalize_date_filter(end_date)
         with session_scope(session, self._session) as sess:
             active_gate = gate or DataQualityGate(session=sess)
             active_mode = system_mode or active_gate.get_system_mode()
@@ -218,10 +226,10 @@ class FeatureService:
                 raise ValueError(f"Stock {symbol} not found")
 
             query = sa.select(Price).where(Price.stock_id == stock.id)
-            if start_date:
-                query = query.where(Price.date >= start_date)
-            if end_date:
-                query = query.where(Price.date <= end_date)
+            if start_date_value is not None:
+                query = query.where(Price.date >= start_date_value)
+            if end_date_value is not None:
+                query = query.where(Price.date <= end_date_value)
             query = query.order_by(Price.date)
 
             prices = sess.scalars(query).all()
@@ -1065,6 +1073,8 @@ class FeatureService:
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
+        start_date_value = _normalize_date_filter(start_date)
+        end_date_value = _normalize_date_filter(end_date)
         with session_scope(self._session) as session:
             stock = session.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
             if stock is None:
@@ -1077,10 +1087,10 @@ class FeatureService:
                 .limit(limit)
                 .offset(offset)
             )
-            if start_date:
-                query = query.where(Features.date >= start_date)
-            if end_date:
-                query = query.where(Features.date <= end_date)
+            if start_date_value is not None:
+                query = query.where(Features.date >= start_date_value)
+            if end_date_value is not None:
+                query = query.where(Features.date <= end_date_value)
             if feature_version:
                 query = query.where(Features.feature_version == feature_version)
 
@@ -1090,10 +1100,10 @@ class FeatureService:
                 .select_from(Features)
                 .where(Features.stock_id == stock.id)
             )
-            if start_date:
-                total_query = total_query.where(Features.date >= start_date)
-            if end_date:
-                total_query = total_query.where(Features.date <= end_date)
+            if start_date_value is not None:
+                total_query = total_query.where(Features.date >= start_date_value)
+            if end_date_value is not None:
+                total_query = total_query.where(Features.date <= end_date_value)
             if feature_version:
                 total_query = total_query.where(Features.feature_version == feature_version)
             total = session.scalar(total_query) or 0

@@ -7,9 +7,15 @@ from app.models.feature import Feature
 from app.models.price import Price
 from app.models.stock import Stock
 from app.services.data_quality import DataQualityService
-from app.services.feature import FeatureService
+from app.services.feature import FeatureService, _normalize_date_filter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+
+def test_feature_date_filters_are_bound_as_native_dates() -> None:
+    assert _normalize_date_filter("2022-01-01") == date(2022, 1, 1)
+    assert _normalize_date_filter("2026-12-01") == date(2026, 12, 1)
+    assert _normalize_date_filter(None) is None
 
 
 def _seed_price_series(
