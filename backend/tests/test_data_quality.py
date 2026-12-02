@@ -63,7 +63,10 @@ def test_trust_price_query_binds_native_date_value(
             left = getattr(criterion, "left", None)
             right = getattr(criterion, "right", None)
             table = getattr(left, "table", None)
-            if getattr(table, "name", None) == "prices" and getattr(left, "name", None) == "date":
+            if (
+                getattr(table, "name", None) == "prices"
+                and getattr(left, "name", None) == "date"
+            ):
                 value = getattr(right, "value", None)
                 if isinstance(value, date):
                     observed_dates.append(value)
