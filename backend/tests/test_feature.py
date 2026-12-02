@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 def test_feature_date_filters_are_bound_as_native_dates() -> None:
     assert _normalize_date_filter("2022-01-01") == date(2022, 1, 1)
     assert _normalize_date_filter("2026-12-01") == date(2026, 12, 1)
+    existing_date = date(2026, 12, 1)
+    assert _normalize_date_filter(existing_date) is existing_date
     assert _normalize_date_filter(None) is None
 
 
