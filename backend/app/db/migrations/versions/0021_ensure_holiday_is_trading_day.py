@@ -59,6 +59,11 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bind = op.get_bind()
+    # SQLite already received this column from revision 0011; this revision
+    # only adds it on PostgreSQL and other backends where it was absent.
+    if bind.dialect.name == "sqlite":
+        return
+
     inspector = sa.inspect(bind)
     existing_columns = {
         column["name"] for column in inspector.get_columns("holiday_calendar")
