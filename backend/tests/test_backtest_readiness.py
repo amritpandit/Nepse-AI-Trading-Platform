@@ -193,3 +193,31 @@ def test_backtest_service_does_not_persist_when_readiness_fails(
         raise AssertionError("Backtest must fail closed when research inputs are not ready")
 
     assert db_session.scalars(select(Backtest)).all() == []
+
+
+def test_readiness_api_returns_symbol_level_blockers_without_writing(
+    client,
+    db_session: Session,
+) -> None:
+    strategy, _stock, dates = _seed_readiness_case(
+        db_session,
+        feature_dates=0,
+        trust_score=None,
+    )
+
+    response = client.get(
+        "/strategies/backtests/readiness",
+        params={
+            "strategy_id": strategy.id,
+            "start_date": dates[0].isoformat(),
+            "end_date": dates[-1].isoformat(),
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["ready"] is False
+    assert payload["checks"]["system_mode"] == "SAFE_MODE"
+    assert payload["symbols"][0]["symbol"] == "READY"
+    assert payload["symbols"][0]["feature_dates"] == 0
+    assert payload["write_side_effects"] is False
