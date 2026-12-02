@@ -22,6 +22,7 @@ from common import (
     compare_benchmark,
     load_backtest_history,
     load_backtest_ledger,
+    load_backtest_readiness,
     load_strategies,
     load_strategy_evaluations,
     render_table,
@@ -482,6 +483,107 @@ def page_backtesting():
     )
     if invalid_range:
         st.sidebar.error("Start date must be before end date.")
+
+    readiness_requested = st.sidebar.button(
+        "🔎 Check Data Readiness",
+        use_container_width=True,
+        disabled=invalid_range,
+        help="Checks persisted price, feature, NEPSE benchmark and data-trust coverage. This check is read-only.",
+    )
+    readiness_strategy_id = _safe_int(selected_id, -1)
+    readiness_start = start_date.isoformat() if isinstance(start_date, dt.date) else str(start_date)
+    readiness_end = end_date.isoformat() if isinstance(end_date, dt.date) else str(end_date)
+    readiness_key = (readiness_strategy_id, readiness_start, readiness_end)
+
+    if readiness_requested and readiness_strategy_id > 0:
+        with st.spinner("Checking persisted research inputs..."):
+            readiness_result = load_backtest_readiness(
+                readiness_strategy_id,
+                readiness_start,
+                readiness_end,
+            )
+        st.session_state["backtest_readiness_result"] = {
+            "key": readiness_key,
+            "result": readiness_result,
+        }
+
+    cached_readiness = st.session_state.get("backtest_readiness_result")
+    if isinstance(cached_readiness, dict) and cached_readiness.get("key") == readiness_key:
+        readiness = _safe_dict(cached_readiness.get("result"))
+        with st.expander("🧭 Backtest Data Readiness", expanded=not readiness.get("ready", False)):
+            if readiness.get("request_error"):
+                st.error(
+                    f"Could not retrieve readiness diagnostics "
+                    f"(HTTP {readiness.get('http_status', 'network error')}): "
+                    f"{readiness.get('request_error')}"
+                )
+            else:
+                checks = _safe_dict(readiness.get("checks"))
+                if readiness.get("ready") is True:
+                    st.success(
+                        "Minimum input checks passed. This confirms data availability, "
+                        "not strategy profitability or a guaranteed signal success rate."
+                    )
+                else:
+                    st.warning(
+                        "Backtest is not ready. The API will not save a run until the "
+                        "reported data-quality and feature-coverage blockers are resolved."
+                    )
+
+                check_columns = st.columns(4)
+                check_columns[0].metric(
+                    "NEPSE sessions",
+                    _safe_int(checks.get("benchmark_sessions")),
+                )
+                check_columns[1].metric(
+                    "Global data mode",
+                    str(checks.get("system_mode") or "Unknown"),
+                )
+                check_columns[2].metric(
+                    "Symbols ready",
+                    f"{_safe_int(checks.get('symbols_ready'))}/"
+                    f"{_safe_int(checks.get('symbols_requested'))}",
+                )
+                check_columns[3].metric(
+                    "Unsafe stocks",
+                    f"{_safe_int(checks.get('unsafe_stocks'))}/"
+                    f"{_safe_int(checks.get('total_stocks'))}",
+                )
+
+                symbol_results = _safe_list(readiness.get("symbols"))
+                if symbol_results:
+                    symbol_frame = pd.DataFrame(symbol_results)
+                    visible = [
+                        "symbol",
+                        "price_dates",
+                        "feature_dates",
+                        "feature_coverage_pct",
+                        "ready",
+                        "blockers",
+                    ]
+                    symbol_frame = symbol_frame[
+                        [column for column in visible if column in symbol_frame.columns]
+                    ].rename(
+                        columns={
+                            "symbol": "Symbol",
+                            "price_dates": "Price dates",
+                            "feature_dates": "Feature dates",
+                            "feature_coverage_pct": "Feature coverage (%)",
+                            "ready": "Ready",
+                            "blockers": "Blockers",
+                        }
+                    )
+                    render_table(
+                        symbol_frame,
+                        key="backtest_readiness_symbols",
+                        name="backtest_readiness_symbols",
+                        height=260,
+                    )
+
+                for blocker in _safe_list(readiness.get("blockers")):
+                    st.error(str(blocker))
+                for warning in _safe_list(readiness.get("warnings")):
+                    st.warning(str(warning))
 
     # Run backtest
     run_button = st.sidebar.button(
