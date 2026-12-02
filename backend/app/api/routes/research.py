@@ -1648,8 +1648,13 @@ def automation_prepare_features(
         errors = errors if isinstance(errors, list) else []
         requested = int(feature_result.get("symbols_requested", len(symbols)))
         succeeded = int(feature_result.get("symbols_succeeded", 0))
-        complete = requested == len(symbols) and succeeded == requested and not errors
         feature_skipped = bool(feature_result.get("feature_generation_skipped", False))
+        complete = (
+            requested == len(symbols)
+            and succeeded == requested
+            and not errors
+            and not feature_skipped
+        )
         batch_complete = offset + len(symbols) >= eligible_symbols
         summary = {
             "eligible_symbols": eligible_symbols,
@@ -1675,7 +1680,13 @@ def automation_prepare_features(
             records_inserted=int(feature_result.get("total_inserted_rows", 0)),
             records_updated=int(feature_result.get("trust_records_evaluated", 0)),
             summary=summary,
-            error_category=None if complete else "FeaturePreparationPartial",
+            error_category=(
+                None
+                if complete
+                else "SafeModeWarmup"
+                if feature_skipped
+                else "FeaturePreparationPartial"
+            ),
         )
         response = {
             **summary,
@@ -1683,6 +1694,15 @@ def automation_prepare_features(
             "automation_run_id": audit.id,
         }
         if not complete:
+            if feature_skipped:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Latest-session trust warm-up left the platform in SAFE_MODE. "
+                        "Historical feature generation is blocked; inspect the trust "
+                        "diagnostics and data-quality history before retrying."
+                    ),
+                )
             raise HTTPException(
                 status_code=502,
                 detail=(
