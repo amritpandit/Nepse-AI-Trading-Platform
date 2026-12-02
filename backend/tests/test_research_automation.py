@@ -876,8 +876,6 @@ def test_forward_outcomes_persist_nepal_fee_aware_buy_and_sell_metrics(
     assert refreshed["signals_reprocessed"] == 2
     assert refreshed["horizon_results_completed"] == 8
 
-    db_session.refresh(buy_signal)
-    db_session.refresh(sell_signal)
     buy_details = json.loads(buy_signal.rule_params or "{}")
     sell_details = json.loads(sell_signal.rule_params or "{}")
     buy_performance = buy_details["forward_performance"]
