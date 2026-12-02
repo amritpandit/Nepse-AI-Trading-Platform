@@ -150,6 +150,7 @@ class FeatureService:
         total_processed = 0
         total_gated = 0
         total_inserted = 0
+        total_trust_evaluated = 0
         trust_only_symbols = 0
         errors: list[dict[str, str]] = []
 
@@ -172,6 +173,7 @@ class FeatureService:
                     total_processed += result["processed_dates"]
                     total_gated += result["gated_dates"]
                     total_inserted += result["inserted_rows"]
+                    total_trust_evaluated += result.get("trust_records_evaluated", 0)
                     if result.get("trust_only"):
                         trust_only_symbols += 1
                 except Exception as e:
@@ -191,6 +193,7 @@ class FeatureService:
                 "total_processed_dates": total_processed,
                 "total_gated_dates": total_gated,
                 "total_inserted_rows": total_inserted,
+                "trust_records_evaluated": total_trust_evaluated,
                 "system_mode_at_start": system_mode.mode.value,
                 "trust_only_symbols": trust_only_symbols,
                 "feature_generation_skipped": system_mode.mode == SystemMode.safe_mode,
@@ -207,9 +210,7 @@ class FeatureService:
         gate: DataQualityGate | None = None,
     ) -> dict[str, Any]:
         with session_scope(session, self._session) as sess:
-            active_gate = gate or (
-                self._gate if self._session is sess else DataQualityGate(session=sess)
-            )
+            active_gate = gate or DataQualityGate(session=sess)
             active_mode = system_mode or active_gate.get_system_mode()
             stock = sess.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
             if stock is None:
