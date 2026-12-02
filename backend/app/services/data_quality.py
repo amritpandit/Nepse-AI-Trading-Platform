@@ -36,6 +36,10 @@ class DataQualityService:
         session: Session | None = None,
         persist: bool = True,
     ) -> dict[str, Any]:
+        if not persist and session is None and self._session is None:
+            raise ValueError(
+                "Deferred trust persistence requires an explicit caller-owned session"
+            )
         with session_scope(session, self._session) as session:
             stock = session.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
             if stock is None:
