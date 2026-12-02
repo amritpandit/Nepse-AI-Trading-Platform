@@ -457,13 +457,14 @@ def load_backtest_readiness(
 ) -> dict[str, Any]:
     """Read-only preflight for one strategy and historical date range."""
     try:
+        params: dict[str, str | int] = {
+            "strategy_id": strategy_id,
+            "start_date": start_date,
+            "end_date": end_date,
+        }
         res = requests.get(
             f"{API_BASE}/strategies/backtests/readiness",
-            params={
-                "strategy_id": strategy_id,
-                "start_date": start_date,
-                "end_date": end_date,
-            },
+            params=params,
             headers=auth_headers(),
             timeout=30,
         )
