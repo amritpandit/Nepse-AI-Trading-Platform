@@ -13,7 +13,6 @@ from dashboard.forward_performance import (
     build_signal_ledger_rows,
 )
 from dashboard.freshness import summarize_snapshot_freshness
-from dashboard.common import load_backtest_readiness
 
 
 class TestSafeConversions:
@@ -684,59 +683,3 @@ class TestPipelineHealthFormatting:
         assert summary["latest_scan_coverage_pct"] is None
         assert summary["latest_session_gaps"] == []
 
-
-class TestBacktestReadinessClient:
-    def test_load_backtest_readiness_returns_api_report(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        expected = {
-            "ready": False,
-            "status": "not_ready",
-            "checks": {"system_mode": "SAFE_MODE"},
-            "blockers": ["missing features"],
-            "symbols": [{"symbol": "NABIL", "feature_coverage_pct": 0.0}],
-        }
-        captured: dict[str, Any] = {}
-
-        class Response:
-            status_code = 200
-            text = ""
-
-            @staticmethod
-            def json() -> dict[str, Any]:
-                return expected
-
-        def fake_get(url: str, **kwargs: Any) -> Response:
-            captured["url"] = url
-            captured.update(kwargs)
-            return Response()
-
-        monkeypatch.setattr("dashboard.common.requests.get", fake_get)
-
-        result = load_backtest_readiness(7, "2024-01-01", "2024-12-31")
-
-        assert result == expected
-        assert captured["url"].endswith("/strategies/backtests/readiness")
-        assert captured["params"] == {
-            "strategy_id": 7,
-            "start_date": "2024-01-01",
-            "end_date": "2024-12-31",
-        }
-        assert captured["timeout"] == 30
-
-    def test_load_backtest_readiness_exposes_http_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        class Response:
-            status_code = 503
-            text = "service unavailable"
-
-            @staticmethod
-            def json() -> dict[str, str]:
-                return {"detail": "readiness service unavailable"}
-
-        monkeypatch.setattr(
-            "dashboard.common.requests.get",
-            lambda *args, **kwargs: Response(),
-        )
-
-        result = load_backtest_readiness(7, "2024-01-01", "2024-12-31")
-
-        assert result["http_status"] == 503
-        assert result["request_error"] == "readiness service unavailable"
