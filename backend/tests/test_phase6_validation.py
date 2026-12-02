@@ -21,7 +21,8 @@ from decimal import Decimal
 import pytest
 from app.core.config import Settings
 from app.models.benchmark import NEPSEIndex
-from app.models.data_quality import HolidayCalendar
+from app.models.data_quality import DataTrust, HolidayCalendar
+from app.models.feature import Feature
 from app.models.price import Price
 from app.models.stock import Stock
 from app.models.strategy import Strategy
@@ -86,10 +87,37 @@ def _seed_prices(
             select(NEPSEIndex.date).where(NEPSEIndex.date == price_date)
         ) is None:
             db.add(NEPSEIndex(date=price_date, close=2500.0))
+    latest_date = start + timedelta(days=count - 1)
+    db.add(
+        DataTrust(
+            stock_id=stock.id,
+            symbol=stock.symbol,
+            date=latest_date,
+            trust_score=0.95,
+            trust_version="v1",
+            completeness_score=1.0,
+            details="{}",
+        )
+    )
+    db.add_all(
+        [
+            Feature(
+                stock_id=stock.id,
+                date=start + timedelta(days=index),
+                feature_version="v1",
+                trust_score=0.95,
+                trust_version="v1",
+                confidence=0.95,
+                features_meta={},
+                values={"rsi_14": 50.0},
+            )
+            for index in range(count)
+        ]
+    )
     db.flush()
     # BacktestEngine opens independent SessionLocal sessions for benchmark
-    # dates and prices, so synthetic fixture rows must be committed before
-    # the engine runs; a flush is visible only to this test session.
+    # dates, prices and features, so synthetic fixture rows must be committed
+    # before the engine runs; a flush is visible only to this test session.
     db.commit()
 
 
