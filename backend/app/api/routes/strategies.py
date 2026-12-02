@@ -94,6 +94,31 @@ def get_strategy(
     )
 
 
+@router.get("/backtests/readiness", response_model=dict)
+def get_backtest_readiness(
+    strategy_id: int,
+    start_date: str,
+    end_date: str,
+    user: CurrentUser,
+    db: DbSession,
+) -> dict:
+    """Inspect price, feature, benchmark and latest trust coverage without writing data."""
+    from datetime import date
+
+    from app.services.backtest_readiness import BacktestReadinessService
+
+    try:
+        date.fromisoformat(start_date)
+        date.fromisoformat(end_date)
+        return BacktestReadinessService(db).inspect(
+            strategy_id=strategy_id,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("/backtests", response_model=dict)
 def run_backtest(
     request: BacktestCreate,
