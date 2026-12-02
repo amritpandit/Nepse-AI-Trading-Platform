@@ -911,3 +911,276 @@ def test_forward_outcomes_persist_nepal_fee_aware_buy_and_sell_metrics(
     repeated = research_routes._update_forward_outcomes(db_session)
     assert repeated["signals_evaluated"] == 2
     assert repeated["signals_reprocessed"] == 0
+
+
+def test_latest_universe_trust_warmup_uses_each_active_ordinary_share_latest_bar(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    active_a = Stock(
+        symbol="WARM_A",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    active_b = Stock(
+        symbol="WARM_B",
+        instrument_type="ordinary",
+        is_active=True,
+    )
+    inactive = Stock(
+        symbol="WARM_INACTIVE",
+        instrument_type="ordinary",
+        is_active=False,
+    )
+    preferred = Stock(
+        symbol="WARM_PREF",
+        instrument_type="preferred",
+        is_active=True,
+    )
+    db_session.add_all([active_a, active_b, inactive, preferred])
+    db_session.flush()
+    db_session.add_all(
+        [
+            Price(
+                stock_id=active_a.id,
+                date=date(2026, 11, 27),
+                open=100,
+                high=105,
+                low=98,
+                close=103,
+                volume=1000,
+            ),
+            Price(
+                stock_id=active_a.id,
+                date=date(2026, 11, 30),
+                open=103,
+                high=108,
+                low=101,
+                close=106,
+                volume=1200,
+            ),
+            Price(
+                stock_id=active_b.id,
+                date=date(2026, 11, 27),
+                open=90,
+                high=95,
+                low=88,
+                close=94,
+                volume=700,
+            ),
+            Price(
+                stock_id=inactive.id,
+                date=date(2026, 11, 30),
+                open=80,
+                high=85,
+                low=78,
+                close=84,
+                volume=500,
+            ),
+            Price(
+                stock_id=preferred.id,
+                date=date(2026, 11, 30),
+                open=70,
+                high=75,
+                low=68,
+                close=74,
+                volume=400,
+            ),
+        ]
+    )
+    db_session.commit()
+
+    evaluated: list[tuple[str, str, bool]] = []
+
+    class FakeQualityService:
+        def __init__(self, session: Session) -> None:
+            assert session is db_session
+
+        def evaluate_symbol_date(
+            self,
+            symbol: str,
+            date_str: str,
+            *,
+            session: Session,
+            persist: bool,
+        ) -> dict[str, Any]:
+            assert session is db_session
+            evaluated.append((symbol, date_str, persist))
+            return {"trust_score": 0.9, "safe": True}
+
+        def get_system_mode(self) -> dict[str, Any]:
+            return {"mode": "NORMAL", "unsafe_ratio": 0.0}
+
+    monkeypatch.setattr(research_routes, "DataQualityService", FakeQualityService)
+
+    result = research_routes._warm_latest_universe_trust(db_session)
+
+    assert sorted(evaluated) == [
+        ("WARM_A", "2026-11-30", False),
+        ("WARM_B", "2026-11-27", False),
+    ]
+    assert result["eligible_symbols"] == 2
+    assert result["trust_records_evaluated"] == 2
+    assert result["safe_symbols"] == 2
+    assert result["unsafe_symbols"] == 0
+    assert result["system_mode"] == "NORMAL"
+    assert result["latest_price_date"] == "2026-11-30"
+
+
+def test_automation_feature_preparation_records_bounded_successful_batch(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session.add_all(
+        [
+            Stock(symbol="AAA", instrument_type="ordinary", is_active=True),
+            Stock(symbol="BBB", instrument_type="ordinary", is_active=True),
+            Stock(symbol="PREF", instrument_type="preferred", is_active=True),
+            Stock(symbol="INACTIVE", instrument_type="ordinary", is_active=False),
+        ]
+    )
+    db_session.commit()
+    warmup_calls: list[Session] = []
+
+    def fake_warmup(session: Session) -> dict[str, Any]:
+        warmup_calls.append(session)
+        return {
+            "eligible_symbols": 2,
+            "trust_records_evaluated": 2,
+            "safe_symbols": 2,
+            "unsafe_symbols": 0,
+            "system_mode": "NORMAL",
+        }
+
+    class FakeFeatureService:
+        def __init__(self, session: Session) -> None:
+            assert session is db_session
+
+        def compute_features_multi_stock(
+            self,
+            symbols: list[str],
+            start_date: str | None = None,
+            end_date: str | None = None,
+        ) -> dict[str, Any]:
+            assert symbols == ["AAA"]
+            assert start_date == "2022-01-01"
+            assert end_date is None
+            return {
+                "symbols_requested": 1,
+                "symbols_succeeded": 1,
+                "total_processed_dates": 80,
+                "total_gated_dates": 2,
+                "total_inserted_rows": 78,
+                "trust_records_evaluated": 80,
+                "system_mode_at_start": "NORMAL",
+                "trust_only_symbols": 0,
+                "feature_generation_skipped": False,
+                "errors": [],
+            }
+
+    monkeypatch.setattr(research_routes, "_warm_latest_universe_trust", fake_warmup)
+    monkeypatch.setattr(research_routes, "FeatureService", FakeFeatureService)
+
+    result = research_routes.automation_prepare_features(
+        db=db_session,
+        _authorized=None,
+        run_id="feature-prep-test",
+        offset=0,
+        batch_size=1,
+        start_date="2022-01-01",
+        warmup=True,
+    )
+
+    assert result["eligible_symbols"] == 2
+    assert result["symbols"] == ["AAA"]
+    assert result["symbols_requested"] == 1
+    assert result["symbols_succeeded"] == 1
+    assert result["batch_complete"] is False
+    assert result["trust_warmup"]["system_mode"] == "NORMAL"
+    assert result["feature_generation"]["total_inserted_rows"] == 78
+    assert warmup_calls == [db_session]
+
+    audit = db_session.scalar(
+        sa.select(AutomationRun).where(
+            AutomationRun.job_type == "feature_preparation",
+            AutomationRun.run_key == "feature-prep-test",
+        )
+    )
+    assert audit is not None
+    assert audit.status == "success"
+    assert audit.batch_offset == 0
+    assert audit.records_processed == 160
+    assert audit.records_inserted == 78
+    assert audit.records_updated == 80
+
+
+def test_automation_feature_preparation_rejects_partial_batches(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session.add(
+        Stock(symbol="PARTIAL", instrument_type="ordinary", is_active=True)
+    )
+    db_session.commit()
+
+    class PartialFeatureService:
+        def __init__(self, session: Session) -> None:
+            assert session is db_session
+
+        def compute_features_multi_stock(
+            self,
+            symbols: list[str],
+            start_date: str | None = None,
+            end_date: str | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "symbols_requested": len(symbols),
+                "symbols_succeeded": 0,
+                "total_processed_dates": 0,
+                "total_gated_dates": 0,
+                "total_inserted_rows": 0,
+                "trust_records_evaluated": 0,
+                "system_mode_at_start": "SAFE_MODE",
+                "trust_only_symbols": 0,
+                "feature_generation_skipped": True,
+                "errors": [{"symbol": "PARTIAL", "error": "fixture failure"}],
+            }
+
+    monkeypatch.setattr(research_routes, "FeatureService", PartialFeatureService)
+
+    with pytest.raises(HTTPException) as exc_info:
+        research_routes.automation_prepare_features(
+            db=db_session,
+            _authorized=None,
+            run_id="feature-prep-partial",
+            offset=0,
+            batch_size=10,
+        )
+
+    assert exc_info.value.status_code == 502
+    audit = db_session.scalar(
+        sa.select(AutomationRun).where(
+            AutomationRun.job_type == "feature_preparation",
+            AutomationRun.run_key == "feature-prep-partial",
+        )
+    )
+    assert audit is not None
+    assert audit.status == "failed"
+    assert audit.error_category == "FeaturePreparationPartial"
+    assert audit.summary is not None
+    assert audit.summary["feature_generation"]["errors"][0]["symbol"] == "PARTIAL"
+
+
+def test_automation_feature_preparation_only_allows_warmup_on_first_batch(
+    db_session: Session,
+) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        research_routes.automation_prepare_features(
+            db=db_session,
+            _authorized=None,
+            run_id="invalid-feature-warmup",
+            offset=10,
+            batch_size=10,
+            warmup=True,
+        )
+    assert exc_info.value.status_code == 400
