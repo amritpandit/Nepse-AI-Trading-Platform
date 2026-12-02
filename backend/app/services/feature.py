@@ -385,6 +385,9 @@ class FeatureService:
                 "gated_dates": len(unsafe_dates),
                 "processed_dates": len(safe_df),
                 "inserted_rows": inserted_count,
+                "trust_records_evaluated": len(gate_results),
+                "trust_only": False,
+                "system_mode": active_mode.mode.value,
                 "features_computed": list(features_df.columns),
             }
 
