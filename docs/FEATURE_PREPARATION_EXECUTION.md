@@ -9,3 +9,5 @@ This marker commit asks the existing successful post-deployment smoke-test workf
 - Audit: each preparation batch is recorded in `automation_runs`
 
 This is an advisory research preparation job. It does not submit stock exchange orders.
+
+Retry marker: the PostgreSQL DATE binding fix has passed CI and is merged. Re-run the same controlled feature-preparation workflow after the corrected API deployment and smoke test.
