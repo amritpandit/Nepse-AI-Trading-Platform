@@ -13,6 +13,7 @@ import pandas as pd
 import sqlalchemy as sa
 from app.db.session import session_scope
 from app.models.feature import Features
+from app.models.data_quality import DataTrust
 from app.models.price import Price
 from app.models.stock import Stock
 from app.services.data_quality import DataQualityService
@@ -449,6 +450,25 @@ class FeatureService:
                     }
                 )
         return results
+
+    def _get_trust_version_for_date(
+        self, symbol: str, date_str: str, session: Session | None = None
+    ) -> str:
+        """Return the persisted trust-model version for a symbol/date."""
+        with session_scope(session, self._session) as sess:
+            stock = sess.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
+            if stock is None:
+                return "v1"
+            trust_record = sess.scalar(
+                sa.select(DataTrust)
+                .where(
+                    DataTrust.stock_id == stock.id,
+                    DataTrust.date == date.fromisoformat(date_str),
+                )
+                .order_by(DataTrust.id.desc())
+                .limit(1)
+            )
+            return trust_record.trust_version if trust_record is not None else "v1"
 
     def _apply_trust_scaling(
         self,
