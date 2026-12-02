@@ -1140,9 +1140,9 @@ def test_automation_feature_preparation_rejects_partial_batches(
                 "total_gated_dates": 0,
                 "total_inserted_rows": 0,
                 "trust_records_evaluated": 0,
-                "system_mode_at_start": "SAFE_MODE",
+                "system_mode_at_start": "NORMAL",
                 "trust_only_symbols": 0,
-                "feature_generation_skipped": True,
+                "feature_generation_skipped": False,
                 "errors": [{"symbol": "PARTIAL", "error": "fixture failure"}],
             }
 
