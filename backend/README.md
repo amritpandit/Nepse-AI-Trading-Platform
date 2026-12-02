@@ -66,3 +66,10 @@ python -m ruff check backend/
 # Type check
 mypy backend/ --ignore-missing-imports --explicit-package-bases
 ```
+
+
+## Production feature-preparation pipeline
+
+The deployed Neon schema is reconciled through Alembic revision `0020_data_trust_symbol`. The migration adds the ORM-required `data_trust.symbol`, `features.confidence`, and `features.features_meta` fields. Trust date lookups bind native Python `date` values for PostgreSQL compatibility.
+
+Historical feature preparation is run through the OIDC-protected `POST /research/automation/features` endpoint in bounded five-symbol batches. The first batch warms latest-session trust for eligible active ordinary shares. If the platform remains in `SAFE_MODE`, the endpoint stops with a recorded diagnostic and does not write placeholder features or continue to backtesting.
