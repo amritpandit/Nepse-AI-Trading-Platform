@@ -8,6 +8,9 @@ from app.services.data_quality_gate import (
     DataQualityGate,
     DataQualityGateError,
     DataQualityStatus,
+    QualityGateResult,
+    SystemMode,
+    SystemModeResult,
 )
 from app.services.feature import FeatureService
 from sqlalchemy import select
@@ -171,3 +174,28 @@ def test_signal_generation_allowed_respects_safemode(db_session: Session) -> Non
 
     allowed = gate.get_signal_generation_allowed()
     assert isinstance(allowed, bool)
+
+
+def test_feature_weight_for_existing_result_uses_frozen_mode_without_rechecking(
+    db_session: Session,
+) -> None:
+    gate = DataQualityGate(session=db_session)
+    warning = QualityGateResult(
+        symbol="NABIL",
+        date_str="2024-06-01",
+        trust_score=0.8,
+        status=DataQualityStatus.warning,
+        safe=True,
+        details={},
+        components={},
+    )
+    degraded = SystemModeResult(
+        mode=SystemMode.degraded,
+        total_symbols=10,
+        unsafe_count=3,
+        unsafe_ratio=0.3,
+    )
+
+    weight = gate.get_feature_weight_for_result(warning, degraded)
+
+    assert weight == 0.35
