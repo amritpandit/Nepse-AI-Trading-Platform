@@ -24,6 +24,7 @@ from app.models.strategy import Strategy
 from app.models.trade import Trade
 from app.services.data_quality_gate import DataQualityGate
 from app.services.feature import FeatureService
+from app.services.backtest_readiness import BacktestReadinessService
 from app.services.mlflow_tracking import mlflow_tracker
 from app.services.nepal_transaction_costs import NepalEquityTransactionCostModel
 from sqlalchemy.orm import Session
@@ -1145,7 +1146,20 @@ class BacktestService:
                     "load or select a date range covered by NEPSE index history before backtesting."
                 )
 
-            # Persist only after strategy inputs and the benchmark session grid are valid.
+            readiness = BacktestReadinessService(session).inspect(
+                strategy_id=strategy_id,
+                start_date=start_date,
+                end_date=end_date,
+            )
+            if not readiness["ready"]:
+                blockers = "; ".join(readiness["blockers"][:8])
+                raise ValueError(
+                    "Backtest readiness check failed; no run was saved. "
+                    f"{blockers} "
+                    "Use the backtest readiness report to review price, trust and feature coverage."
+                )
+
+            # Persist only after strategy, benchmark, trust and feature coverage checks pass.
             backtest = Backtest(
                 strategy_id=strategy_id,
                 config=config,
