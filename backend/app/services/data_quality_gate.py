@@ -105,6 +105,8 @@ class DataQualityGate:
 
     def get_feature_weight(self, symbol: str, date_str: str, base_weight: float = 1.0) -> float:
         mode = self.get_system_mode()
+        if mode.mode == SystemMode.safe_mode:
+            return 0.0
         result = self.check(symbol, date_str)
         return self.get_feature_weight_for_result(result, mode, base_weight)
 
