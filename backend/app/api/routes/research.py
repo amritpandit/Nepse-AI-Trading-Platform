@@ -1238,6 +1238,7 @@ def _finish_automation_run(
     records_updated: int = 0,
     summary: dict[str, Any] | None = None,
     error_category: str | None = None,
+    error_message: str | None = None,
 ) -> AutomationRun:
     """Finalize a previously committed running row without exposing credentials."""
     row = db.get(AutomationRun, run_id)
@@ -1250,6 +1251,7 @@ def _finish_automation_run(
     row.records_updated = records_updated
     row.summary = summary
     row.error_category = error_category
+    row.error_message = error_message[:1000] if error_message else None
     db.commit()
     db.refresh(row)
     return row
@@ -1728,6 +1730,7 @@ def automation_prepare_features(
                 "trust_warmup": warmup_summary,
             },
             error_category=type(exc).__name__,
+            error_message=str(exc),
         )
         raise
 

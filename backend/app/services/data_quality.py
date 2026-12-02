@@ -36,6 +36,7 @@ class DataQualityService:
         session: Session | None = None,
         persist: bool = True,
     ) -> dict[str, Any]:
+        target_date = date.fromisoformat(date_str)
         if not persist and session is None and self._session is None:
             raise ValueError(
                 "Deferred trust persistence requires an explicit caller-owned session"
@@ -57,7 +58,7 @@ class DataQualityService:
             price = session.scalar(
                 sa.select(Price).where(
                     Price.stock_id == stock.id,
-                    Price.date == date_str,
+                    Price.date == target_date,
                 )
             )
             if price is None:
@@ -121,6 +122,7 @@ class DataQualityService:
             }
 
     def evaluate_symbols_bulk(self, symbols: list[str], date_str: str) -> list[dict[str, Any]]:
+        target_date = date.fromisoformat(date_str)
         results = []
         with session_scope(self._session) as session:
             stocks = session.scalars(
@@ -146,7 +148,7 @@ class DataQualityService:
                 price = session.scalar(
                     sa.select(Price).where(
                         Price.stock_id == stock.id,
-                        Price.date == date_str,
+                        Price.date == target_date,
                     )
                 )
                 if price is None:

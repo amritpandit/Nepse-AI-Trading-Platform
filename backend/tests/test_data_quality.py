@@ -1,5 +1,8 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
 
 from app.models.data_quality import DataTrust, HolidayCalendar
 from app.models.data_source import IngestionLog
@@ -45,6 +48,34 @@ def test_trust_score_perfect_data(db_session: Session) -> None:
     assert "components" in result
     assert "completeness" in result["components"]
     assert "volume_score" in result["components"]
+
+
+def test_trust_price_query_binds_native_date_value(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_price(db_session, "DATE_BIND", "2024-06-01", close=100.0, volume=1000)
+    original_scalar = db_session.scalar
+    observed_dates: list[date] = []
+
+    def capture_scalar(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        for criterion in getattr(statement, "_where_criteria", ()):
+            left = getattr(criterion, "left", None)
+            right = getattr(criterion, "right", None)
+            table = getattr(left, "table", None)
+            if (
+                getattr(table, "name", None) == "prices"
+                and getattr(left, "name", None) == "date"
+            ):
+                value = getattr(right, "value", None)
+                if isinstance(value, date):
+                    observed_dates.append(value)
+        return original_scalar(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalar", capture_scalar)
+    DataQualityService(session=db_session).evaluate_symbol_date("DATE_BIND", "2024-06-01")
+
+    assert date(2024, 6, 1) in observed_dates
 
 
 def test_trust_score_blocks_stock_bar_without_benchmark_session(
