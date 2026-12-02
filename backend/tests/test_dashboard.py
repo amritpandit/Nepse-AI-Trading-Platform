@@ -682,3 +682,4 @@ class TestPipelineHealthFormatting:
         assert summary["source_import_status"] == "unavailable"
         assert summary["latest_scan_coverage_pct"] is None
         assert summary["latest_session_gaps"] == []
+
