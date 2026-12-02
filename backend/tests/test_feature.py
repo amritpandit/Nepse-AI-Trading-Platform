@@ -581,5 +581,5 @@ def test_batch_quality_check_uses_one_mode_snapshot_and_one_check_per_bar(
     )
 
     assert len(results) == 5
-    assert calls == {"mode": 0, "check": 5, "weight": 5}
+    assert calls == {"mode": 1, "check": 5, "weight": 5}
     assert {row["trust_version"] for row in results} == {"v2"}
