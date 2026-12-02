@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import numpy as np
+from app.models.data_quality import DataTrust, SystemModeHistory
 from app.models.feature import Feature
 from app.models.price import Price
 from app.models.stock import Stock
@@ -17,6 +18,7 @@ def _seed_price_series(
     start_date: str,
     count: int = 60,
     base_price: float = 100.0,
+    seed_trust: bool = True,
 ) -> int:
     stock = db.scalar(select(Stock).where(Stock.symbol == symbol.upper()))
     if stock is None:
@@ -42,6 +44,19 @@ def _seed_price_series(
             )
         )
     db.flush()
+    if seed_trust:
+        db.add(
+            DataTrust(
+                stock_id=stock.id,
+                symbol=stock.symbol,
+                date=start + timedelta(days=count - 1),
+                trust_score=0.95,
+                trust_version="v1",
+                completeness_score=1.0,
+                details="{}",
+            )
+        )
+        db.flush()
     return stock.id
 
 
@@ -472,3 +487,99 @@ def test_feature_registry_coverage(db_session: Session) -> None:
     assert required_groups.issubset(registered_groups)
     assert "rsi_14" in FEATURE_REGISTRY
     assert "macd" in FEATURE_REGISTRY
+
+
+def test_multi_stock_safe_mode_warms_trust_without_persisting_empty_features(
+    db_session: Session,
+) -> None:
+    _seed_price_series(
+        db_session,
+        "SAFE_A",
+        "2024-01-01",
+        count=12,
+        seed_trust=False,
+    )
+    _seed_price_series(
+        db_session,
+        "SAFE_B",
+        "2024-01-01",
+        count=12,
+        seed_trust=False,
+    )
+
+    service = FeatureService(session=db_session)
+    result = service.compute_features_multi_stock(
+        ["SAFE_A", "SAFE_B"],
+        start_date="2024-01-01",
+        end_date="2024-01-12",
+    )
+
+    assert result["system_mode_at_start"] == "SAFE_MODE"
+    assert result["feature_generation_skipped"] is True
+    assert result["trust_only_symbols"] == 2
+    assert result["trust_records_evaluated"] == 24
+    assert result["total_processed_dates"] == 0
+    assert result["total_inserted_rows"] == 0
+    assert db_session.scalar(select(Feature.id)) is None
+    assert db_session.scalar(select(DataTrust.id)) is not None
+    assert len(db_session.scalars(select(SystemModeHistory)).all()) == 1
+
+
+def test_batch_quality_check_uses_one_mode_snapshot_and_one_check_per_bar(
+    db_session: Session,
+) -> None:
+    from app.services.data_quality_gate import (
+        DataQualityStatus,
+        QualityGateResult,
+        SystemMode,
+        SystemModeResult,
+    )
+
+    _seed_price_series(
+        db_session,
+        "BATCH_CALLS",
+        "2024-01-01",
+        count=5,
+    )
+    service = FeatureService(session=db_session)
+    mode = SystemModeResult(SystemMode.normal, 1, 0, 0.0)
+    calls = {"mode": 0, "check": 0, "weight": 0}
+
+    class CountingGate:
+        def get_system_mode(self):
+            calls["mode"] += 1
+            return mode
+
+        def check(self, symbol: str, date_str: str, *, persist: bool = True):
+            calls["check"] += 1
+            assert persist is False
+            return QualityGateResult(
+                symbol=symbol,
+                date_str=date_str,
+                trust_score=0.95,
+                status=DataQualityStatus.excellent,
+                safe=True,
+                details={"trust_version": "v2"},
+                components={},
+            )
+
+        def get_feature_weight_for_result(self, result, active_mode):
+            calls["weight"] += 1
+            assert active_mode is mode
+            return 1.0
+
+    gate = CountingGate()
+    frame = service._prices_to_dataframe(
+        db_session.scalars(
+            select(Price).join(Stock).where(Stock.symbol == "BATCH_CALLS").order_by(Price.date)
+        ).all()
+    )
+    results = service._batch_quality_check(
+        "BATCH_CALLS",
+        frame,
+        gate=gate,  # type: ignore[arg-type]
+    )
+
+    assert len(results) == 5
+    assert calls == {"mode": 0, "check": 5, "weight": 5}
+    assert {row["trust_version"] for row in results} == {"v2"}
