@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   refresh-and-scan:
-    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && contains(github.event.workflow_run.head_commit.message, '[launch-nepse-scan]')) }}
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && (contains(github.event.workflow_run.head_commit.message, '[launch-nepse-scan]') || contains(github.event.workflow_run.head_commit.message, '[launch-nepse-feature-prep]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -464,12 +464,12 @@ jobs:
           PY
 
       - name: Prepare historical trust and technical features in bounded batches
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prepare_features }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.prepare_features) || (github.event_name == 'workflow_run' && contains(github.event.workflow_run.head_commit.message, '[launch-nepse-feature-prep]')) }}
         env:
           API_BASE: https://nepse-ai-platform-api-lfsv.onrender.com
           GITHUB_RUN_ID: ${{ github.run_id }}
           EXPECTED_SYMBOLS: ${{ steps.market_import.outputs.expected_symbols }}
-          FEATURE_START_DATE: ${{ inputs.feature_start_date }}
+          FEATURE_START_DATE: ${{ inputs.feature_start_date || '2022-01-01' }}
           FEATURE_BATCH_SIZE: "5"
         run: |
           python - <<'PY'
