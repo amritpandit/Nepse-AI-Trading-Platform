@@ -175,6 +175,8 @@ def test_backtest_service_does_not_persist_when_readiness_fails(
         feature_dates=0,
         trust_score=None,
     )
+    # BacktestEngine reads the benchmark calendar through its own SessionLocal.
+    db_session.commit()
     service = BacktestService(session=db_session)
 
     try:
