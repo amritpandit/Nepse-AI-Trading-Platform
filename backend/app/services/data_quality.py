@@ -97,12 +97,12 @@ class DataQualityService:
                 session.add(trust)
             else:
                 trust.symbol = stock.symbol
-                trust.trust_score = trust_score
+                trust.trust_score = float(trust_score)
                 trust.trust_version = trust_version
-                trust.completeness_score = details.get("completeness_score")
-                trust.volume_anomaly_detected = details.get("volume_anomaly")
-                trust.missing_dates_count = details.get("missing_dates_count")
-                trust.rejected_count = details.get("rejected_count")
+                trust.completeness_score = float(details.get("completeness_score") or 0.0)
+                trust.volume_anomaly_detected = bool(details.get("volume_anomaly", False))
+                trust.missing_dates_count = int(details.get("missing_dates_count") or 0)
+                trust.rejected_count = int(details.get("rejected_count") or 0)
                 trust.details = json.dumps(details)
 
             self._generate_alerts(
