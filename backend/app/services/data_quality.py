@@ -148,7 +148,7 @@ class DataQualityService:
                 price = session.scalar(
                     sa.select(Price).where(
                         Price.stock_id == stock.id,
-                        Price.date == date_str,
+                        Price.date == target_date,
                     )
                 )
                 if price is None:
