@@ -450,6 +450,39 @@ def load_backtest_history(limit: int = 50, offset: int = 0) -> list[dict[str, An
         return []
 
 
+def load_backtest_readiness(
+    strategy_id: int,
+    start_date: str,
+    end_date: str,
+) -> dict[str, Any]:
+    """Read-only preflight for one strategy and historical date range."""
+    try:
+        res = requests.get(
+            f"{API_BASE}/strategies/backtests/readiness",
+            params={
+                "strategy_id": strategy_id,
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+            headers=auth_headers(),
+            timeout=30,
+        )
+        if res.status_code != 200:
+            try:
+                payload = res.json()
+            except ValueError:
+                payload = {}
+            detail = payload.get("detail") if isinstance(payload, dict) else None
+            return {
+                "request_error": str(detail or res.text or "Readiness request failed"),
+                "http_status": res.status_code,
+            }
+        data = res.json()
+        return data if isinstance(data, dict) else {"request_error": "Unexpected readiness response"}
+    except requests.RequestException as exc:
+        return {"request_error": str(exc)}
+
+
 def load_backtest_ledger(
     backtest_id: int,
     *,
