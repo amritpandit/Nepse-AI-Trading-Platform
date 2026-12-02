@@ -6,6 +6,8 @@ from decimal import Decimal
 import app.models  # noqa: F401
 from app.models.backtest import Backtest
 from app.models.benchmark import NEPSEIndex
+from app.models.data_quality import DataTrust
+from app.models.feature import Feature
 from app.models.price import Price
 from app.models.stock import Stock
 from app.models.strategy import Strategy
@@ -288,6 +290,32 @@ def _seed_backtest_data(db: Session) -> Strategy:
             if existing_session is None:
                 db.add(NEPSEIndex(date=price_date, close=2500.0))
 
+    db.add(
+        DataTrust(
+            stock_id=stock.id,
+            symbol=stock.symbol,
+            date=start + timedelta(days=59),
+            trust_score=0.95,
+            trust_version="v1",
+            completeness_score=1.0,
+            details="{}",
+        )
+    )
+    db.add_all(
+        [
+            Feature(
+                stock_id=stock.id,
+                date=start + timedelta(days=index),
+                feature_version="v1",
+                trust_score=0.95,
+                trust_version="v1",
+                confidence=0.95,
+                features_meta={},
+                values={"rsi_14": 50.0},
+            )
+            for index in range(60)
+        ]
+    )
     strategy = Strategy(
         name="mlflow_disabled_strategy",
         version="v1.0.0",
