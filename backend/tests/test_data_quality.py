@@ -1,5 +1,8 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
 
 from app.models.data_quality import DataTrust, HolidayCalendar
 from app.models.data_source import IngestionLog
@@ -49,13 +52,13 @@ def test_trust_score_perfect_data(db_session: Session) -> None:
 
 def test_trust_price_query_binds_native_date_value(
     db_session: Session,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _seed_price(db_session, "DATE_BIND", "2024-06-01", close=100.0, volume=1000)
     original_scalar = db_session.scalar
     observed_dates: list[date] = []
 
-    def capture_scalar(statement, *args, **kwargs):
+    def capture_scalar(statement: Any, *args: Any, **kwargs: Any) -> Any:
         for criterion in getattr(statement, "_where_criteria", ()):
             left = getattr(criterion, "left", None)
             right = getattr(criterion, "right", None)
