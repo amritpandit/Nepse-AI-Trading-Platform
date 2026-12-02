@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 import numpy as np
+from app.models.data_quality import DataTrust
 from app.models.price import Price
 from app.models.stock import Stock
 from app.services.feature import FeatureService
@@ -40,6 +41,18 @@ def _seed_price_series(
                 volume=int(1000 + abs(np.random.randn()) * 500),
             )
         )
+    db.flush()
+    db.add(
+        DataTrust(
+            stock_id=stock.id,
+            symbol=stock.symbol,
+            date=start + timedelta(days=count - 1),
+            trust_score=0.95,
+            trust_version="v1",
+            completeness_score=1.0,
+            details="{}",
+        )
+    )
     db.flush()
     return stock.id
 
