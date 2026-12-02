@@ -1,4 +1,4 @@
-"""Add the symbol field to persisted data-trust records.
+"""Align persisted trust and feature metadata with the ORM models.
 
 Revision ID: 0020_data_trust_symbol
 Revises: 0019_research_validation_runs
@@ -7,11 +7,17 @@ Create Date: 2026-12-02
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
 revision = "0020_data_trust_symbol"
 down_revision = "0019_research_validation_runs"
 branch_labels = None
 depends_on = None
+
+feature_json_type = sa.JSON().with_variant(
+    postgresql.JSONB(astext_type=sa.Text()),
+    "postgresql",
+)
 
 
 def upgrade() -> None:
@@ -53,6 +59,19 @@ def upgrade() -> None:
         nullable=False,
     )
 
+    # FeatureService persists both confidence and structured trust/event
+    # metadata; these columns were missing from the existing features table.
+    op.add_column(
+        "features",
+        sa.Column("confidence", sa.Float(), nullable=True),
+    )
+    op.add_column(
+        "features",
+        sa.Column("features_meta", feature_json_type, nullable=True),
+    )
+
 
 def downgrade() -> None:
+    op.drop_column("features", "features_meta")
+    op.drop_column("features", "confidence")
     op.drop_column("data_trust", "symbol")
