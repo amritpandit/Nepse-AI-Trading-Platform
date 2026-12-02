@@ -1184,3 +1184,73 @@ def test_automation_feature_preparation_only_allows_warmup_on_first_batch(
             warmup=True,
         )
     assert exc_info.value.status_code == 400
+
+
+def test_automation_feature_preparation_stops_when_trust_warmup_is_safe_mode(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_session.add(
+        Stock(symbol="UNSAFE", instrument_type="ordinary", is_active=True)
+    )
+    db_session.commit()
+
+    monkeypatch.setattr(
+        research_routes,
+        "_warm_latest_universe_trust",
+        lambda session: {
+            "eligible_symbols": 1,
+            "trust_records_evaluated": 1,
+            "safe_symbols": 0,
+            "unsafe_symbols": 1,
+            "system_mode": "SAFE_MODE",
+        },
+    )
+
+    class SafeModeFeatureService:
+        def __init__(self, session: Session) -> None:
+            assert session is db_session
+
+        def compute_features_multi_stock(
+            self,
+            symbols: list[str],
+            start_date: str | None = None,
+            end_date: str | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "symbols_requested": len(symbols),
+                "symbols_succeeded": len(symbols),
+                "total_processed_dates": 0,
+                "total_gated_dates": 0,
+                "total_inserted_rows": 0,
+                "trust_records_evaluated": 0,
+                "system_mode_at_start": "SAFE_MODE",
+                "trust_only_symbols": len(symbols),
+                "feature_generation_skipped": True,
+                "errors": [],
+            }
+
+    monkeypatch.setattr(research_routes, "FeatureService", SafeModeFeatureService)
+
+    with pytest.raises(HTTPException) as exc_info:
+        research_routes.automation_prepare_features(
+            db=db_session,
+            _authorized=None,
+            run_id="feature-prep-safe-mode",
+            offset=0,
+            batch_size=10,
+            warmup=True,
+        )
+
+    assert exc_info.value.status_code == 409
+    audit = db_session.scalar(
+        sa.select(AutomationRun).where(
+            AutomationRun.job_type == "feature_preparation",
+            AutomationRun.run_key == "feature-prep-safe-mode",
+        )
+    )
+    assert audit is not None
+    assert audit.status == "failed"
+    assert audit.error_category == "SafeModeWarmup"
+    assert audit.summary is not None
+    assert audit.summary["feature_generation"]["feature_generation_skipped"] is True
