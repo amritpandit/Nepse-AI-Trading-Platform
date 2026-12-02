@@ -330,6 +330,7 @@ def test_historical_missing_date_check_does_not_use_future_bars(db_session: Sess
 
 def test_rejected_rows_are_counted_from_latest_successful_nepse_import(
     db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stock = Stock(symbol="REJECT_TEST", is_active=True)
     db_session.add(stock)
@@ -365,10 +366,22 @@ def test_rejected_rows_are_counted_from_latest_successful_nepse_import(
         )
     db_session.commit()
 
-    service = DataQualityService(session=db_session)
-    rejected = service._count_rejected(db_session, stock.id, "2026-06-01")
+    audit_query_count = 0
+    original_scalars = db_session.scalars
 
-    assert rejected == 1
+    def count_audit_queries(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal audit_query_count
+        if "ingestion_logs" in str(statement).lower():
+            audit_query_count += 1
+        return original_scalars(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalars", count_audit_queries)
+    service = DataQualityService(session=db_session)
+
+    assert service._count_rejected(db_session, stock.id, "2026-06-01") == 1
+    assert service._count_rejected(db_session, stock.id, "2026-06-02") == 0
+    assert service._count_rejected(db_session, stock.id, "2026-06-01") == 1
+    assert audit_query_count == 1
 
 
 def test_daily_report_generation(db_session: Session) -> None:

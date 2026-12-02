@@ -28,6 +28,13 @@ from sqlalchemy.orm import Session
 class DataQualityService:
     def __init__(self, session: Session | None = None) -> None:
         self._session = session
+        # Reused across one historical feature-preparation batch. The import
+        # audit ledger is stable during that batch, so parse it once per session
+        # rather than reloading hundreds of JSON rows for every trading date.
+        self._rejection_audit_cache_session: Session | None = None
+        self._rejection_audit_cache: dict[
+            str, list[tuple[date | None, date | None, Any]]
+        ] = {}
 
     def evaluate_symbol_date(
         self,
@@ -1050,23 +1057,18 @@ class DataQualityService:
             return holiday.is_trading_holiday, holiday.is_trading_day
         return False, True
 
-    def _count_rejected(self, session: Session, stock_id: int, date_str: str) -> int:
-        """Return rejected source rows for the latest import covering this symbol/date.
+    def _load_rejection_audits_by_symbol(
+        self, session: Session
+    ) -> dict[str, list[tuple[date | None, date | None, Any]]]:
+        """Load and parse the bounded NEPSE import-audit snapshot once per session.
 
-        The NEPSE CSV importer has a nullable source_id and records successful
-        imports even when individual rows are rejected. Match by source name and
-        the versioned date map instead of requiring a linked DataSource or a
-        failed batch. Use the newest covering import only so repeated full-file
-        refreshes do not accumulate the same rejected rows.
+        Feature preparation evaluates thousands of historical stock dates while
+        the ingestion ledger remains unchanged. Keeping this snapshot on the
+        batch-scoped service avoids repeating the same 1,000-row query and JSON
+        parsing for every individual date.
         """
-        stock = session.get(Stock, stock_id)
-        if stock is None:
-            return 0
-
-        try:
-            target_date = date.fromisoformat(str(date_str))
-        except ValueError:
-            return 0
+        if self._rejection_audit_cache_session is session:
+            return self._rejection_audit_cache
 
         logs = session.scalars(
             sa.select(IngestionLog)
@@ -1078,6 +1080,9 @@ class DataQualityService:
             .limit(1000)
         ).all()
 
+        audits_by_symbol: dict[
+            str, list[tuple[date | None, date | None, Any]]
+        ] = {}
         for log in logs:
             if not log.errors:
                 continue
@@ -1095,15 +1100,38 @@ class DataQualityService:
                 end = date.fromisoformat(end_value) if end_value else None
             except (TypeError, ValueError):
                 continue
+
+            rejected_by_symbol = payload.get("rejected_by_symbol_date")
+            if not isinstance(rejected_by_symbol, dict):
+                continue
+            for symbol, date_counts in rejected_by_symbol.items():
+                if not isinstance(symbol, str) or not symbol:
+                    continue
+                audits_by_symbol.setdefault(symbol, []).append(
+                    (start, end, date_counts)
+                )
+
+        self._rejection_audit_cache = audits_by_symbol
+        self._rejection_audit_cache_session = session
+        return audits_by_symbol
+
+    def _count_rejected(self, session: Session, stock_id: int, date_str: str) -> int:
+        """Return rejected source rows from the newest audit covering this symbol/date."""
+        stock = session.get(Stock, stock_id)
+        if stock is None:
+            return 0
+
+        try:
+            target_date = date.fromisoformat(str(date_str))
+        except ValueError:
+            return 0
+
+        audits = self._load_rejection_audits_by_symbol(session).get(stock.symbol, [])
+        for start, end, date_counts in audits:
             if start is not None and target_date < start:
                 continue
             if end is not None and target_date > end:
                 continue
-
-            rejected_by_symbol = payload.get("rejected_by_symbol_date")
-            if not isinstance(rejected_by_symbol, dict) or stock.symbol not in rejected_by_symbol:
-                continue
-            date_counts = rejected_by_symbol.get(stock.symbol)
             if not isinstance(date_counts, dict):
                 return 0
             try:
