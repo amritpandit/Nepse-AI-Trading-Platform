@@ -12,12 +12,16 @@ import numpy.typing as npt
 import pandas as pd
 import sqlalchemy as sa
 from app.db.session import session_scope
-from app.models.data_quality import DataTrust
 from app.models.feature import Features
 from app.models.price import Price
 from app.models.stock import Stock
 from app.services.data_quality import DataQualityService
-from app.services.data_quality_gate import DataQualityGate, DataQualityGateError
+from app.services.data_quality_gate import (
+    DataQualityGate,
+    DataQualityGateError,
+    SystemMode,
+    SystemModeResult,
+)
 from numpy.typing import NDArray
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -146,18 +150,34 @@ class FeatureService:
         total_processed = 0
         total_gated = 0
         total_inserted = 0
+        trust_only_symbols = 0
         errors: list[dict[str, str]] = []
 
         with session_scope(self._session) as session:
+            # One frozen global quality snapshot is shared by every symbol in this
+            # request. Recomputing it for every bar makes large history batches
+            # perform O(symbols × dates × universe) work.
+            batch_gate = DataQualityGate(session=session)
+            system_mode = batch_gate.get_system_mode()
             for symbol in symbols:
                 try:
                     result = self._compute_features_batch_for_stock(
-                        symbol, start_date, end_date, session=session
+                        symbol,
+                        start_date,
+                        end_date,
+                        session=session,
+                        system_mode=system_mode,
+                        gate=batch_gate,
                     )
                     total_processed += result["processed_dates"]
                     total_gated += result["gated_dates"]
                     total_inserted += result["inserted_rows"]
+                    if result.get("trust_only"):
+                        trust_only_symbols += 1
                 except Exception as e:
+                    # Discard any deferred trust/alert writes from the failed
+                    # symbol; successful prior symbols have already checkpointed.
+                    session.rollback()
                     errors.append({"symbol": symbol, "error": str(e)})
                     logger.error(
                         f"Feature batch failed for {symbol}: {e}",
@@ -171,6 +191,9 @@ class FeatureService:
                 "total_processed_dates": total_processed,
                 "total_gated_dates": total_gated,
                 "total_inserted_rows": total_inserted,
+                "system_mode_at_start": system_mode.mode.value,
+                "trust_only_symbols": trust_only_symbols,
+                "feature_generation_skipped": system_mode.mode == SystemMode.safe_mode,
                 "errors": errors,
             }
 
@@ -180,8 +203,14 @@ class FeatureService:
         start_date: str | None = None,
         end_date: str | None = None,
         session: Session | None = None,
+        system_mode: SystemModeResult | None = None,
+        gate: DataQualityGate | None = None,
     ) -> dict[str, Any]:
         with session_scope(session, self._session) as sess:
+            active_gate = gate or (
+                self._gate if self._session is sess else DataQualityGate(session=sess)
+            )
+            active_mode = system_mode or active_gate.get_system_mode()
             stock = sess.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
             if stock is None:
                 raise ValueError(f"Stock {symbol} not found")
@@ -198,7 +227,13 @@ class FeatureService:
                 raise ValueError(f"No price data found for {symbol}")
 
             df = self._prices_to_dataframe(prices)
-            gate_results = self._batch_quality_check(symbol, df, sess)
+            gate_results = self._batch_quality_check(
+                symbol,
+                df,
+                sess,
+                gate=active_gate,
+                system_mode=active_mode,
+            )
 
             safe_mask = np.array([r["safe"] for r in gate_results])
             unsafe_dates = [r["date"] for r in gate_results if not r["safe"]]
@@ -208,6 +243,25 @@ class FeatureService:
                     f"Feature generation: {len(unsafe_dates)} dates gated unsafe for {symbol}",
                     extra={"unsafe_dates": unsafe_dates[:5], "symbol": symbol},
                 )
+
+            if active_mode.mode == SystemMode.safe_mode:
+                # The quality pass is useful as a trust bootstrap, but feature
+                # weights are zero in SAFE_MODE. Persist the authentic trust
+                # results and stop rather than storing null indicator rows that
+                # could be mistaken for usable historical features.
+                sess.commit()
+                return {
+                    "symbol": symbol.upper(),
+                    "feature_version": self._feature_version,
+                    "total_dates": len(df),
+                    "gated_dates": len(unsafe_dates),
+                    "processed_dates": 0,
+                    "inserted_rows": 0,
+                    "trust_records_evaluated": len(gate_results),
+                    "trust_only": True,
+                    "system_mode": active_mode.mode.value,
+                    "features_computed": [],
+                }
 
             safe_df = df.iloc[safe_mask].copy()
             if safe_df.empty:
@@ -354,21 +408,30 @@ class FeatureService:
         symbol: str,
         df: pd.DataFrame,
         session: Session | None = None,
+        *,
+        gate: DataQualityGate | None = None,
+        system_mode: SystemModeResult | None = None,
     ) -> list[dict[str, Any]]:
-        gate = self._gate if session is None else DataQualityGate(session=session)
+        active_gate = gate or (
+            self._gate if session is None else DataQualityGate(session=session)
+        )
+        active_mode = system_mode or active_gate.get_system_mode()
         dates = df["date"].dt.date.astype(str).tolist()
         results = []
         for d in dates:
             try:
-                result = gate.check(symbol, d)
-                trust_version = self._get_trust_version_for_date(symbol, d, session)
+                # Stage the trust row and alerts in the same per-symbol
+                # transaction as the feature rows. The caller checkpoints once.
+                result = active_gate.check(symbol, d, persist=False)
                 results.append(
                     {
                         "date": d,
                         "safe": result.safe,
                         "trust_score": result.trust_score,
-                        "trust_version": trust_version,
-                        "feature_weight": gate.get_feature_weight(symbol, d),
+                        "trust_version": str(result.details.get("trust_version", "v1")),
+                        "feature_weight": active_gate.get_feature_weight_for_result(
+                            result, active_mode
+                        ),
                     }
                 )
             except Exception:
@@ -382,21 +445,6 @@ class FeatureService:
                     }
                 )
         return results
-
-    def _get_trust_version_for_date(
-        self, symbol: str, date_str: str, session: Session | None = None
-    ) -> str:
-        with session_scope(session, self._session) as sess:
-            stock = sess.scalar(sa.select(Stock).where(Stock.symbol == symbol.upper()))
-            if stock is None:
-                return "v1"
-            trust_record = sess.scalar(
-                sa.select(DataTrust).where(
-                    DataTrust.stock_id == stock.id,
-                    DataTrust.date == date.fromisoformat(date_str),
-                )
-            )
-            return trust_record.trust_version if trust_record else "v1"
 
     def _apply_trust_scaling(
         self,
