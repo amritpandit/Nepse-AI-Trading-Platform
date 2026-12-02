@@ -1,6 +1,6 @@
 """Ensure holiday_calendar.is_trading_day exists on every database backend.
 
-Revision ID: 0021_holiday_trading_day_all_dialects
+Revision ID: 0021_holiday_trading_day
 Revises: 0020_data_trust_symbol
 Create Date: 2026-12-02
 """
@@ -8,7 +8,7 @@ Create Date: 2026-12-02
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0021_holiday_trading_day_all_dialects"
+revision = "0021_holiday_trading_day"
 down_revision = "0020_data_trust_symbol"
 branch_labels = None
 depends_on = None
