@@ -73,3 +73,8 @@ mypy backend/ --ignore-missing-imports --explicit-package-bases
 The deployed Neon schema is reconciled through Alembic revision `0020_data_trust_symbol`. The migration adds the ORM-required `data_trust.symbol`, `features.confidence`, and `features.features_meta` fields. Trust date lookups bind native Python `date` values for PostgreSQL compatibility.
 
 Historical feature preparation is run through the OIDC-protected `POST /research/automation/features` endpoint in bounded five-symbol batches. The first batch warms latest-session trust for eligible active ordinary shares. If the platform remains in `SAFE_MODE`, the endpoint stops with a recorded diagnostic and does not write placeholder features or continue to backtesting.
+
+
+## PostgreSQL feature-history date filters
+
+Historical price and feature range filters are normalized from ISO strings to native Python `date` values before SQL predicates are built. This is required for PostgreSQL DATE comparisons and is covered by the feature-service regression tests. Trust warm-up and the historical feature preparation endpoint continue to enforce the configured data-quality gate.
